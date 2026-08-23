@@ -969,10 +969,67 @@ begin with, and widening it turned up a fifth violation in a third file nobody h
     different numbers from the card it is a picture of is the drifted-readout bug this project
     refuses in the enemy telegraph. `Interactive`'s setter still writes it, so every existing caller
     is unchanged.
-- **Status tooltips are mouse-only** — a real parity break against this project's own stated "fully
-  playable without a mouse". `StatusRow` sets stock Godot `TooltipText`, while `CardView` and
-  `EnemyView` both already route through the keyboard-aware `scripts/ui/HoverTooltip.cs`. Route
-  `StatusRow` through the same widget.
+- ~~**Status tooltips are mouse-only.**~~ **Shipped**, and the forecast named the right file and
+  understated the item by half. Routing `StatusRow` through `HoverTooltip` is the easy part —
+  `StatusRow.Boxes` replaces three `TooltipText` assignments and `Keywords.StatusTooltip` went with
+  its last caller, since a box puts the name in its own coloured title line and the "Weak 2: attacks
+  deal…" splice was there only to serve the stock tooltip. What the forecast does not contain is that
+  **routing it through a keyboard-aware widget does not make it keyboard-reachable**: cards are
+  arrow-cycled and enemies are target-locked, and a status icon has no selection of its own for a
+  panel to hang off. So the item is a new *input* affordance, not a new tooltip: `hd_statuses` (Down,
+  the pair to `hd_inspect` on Up) toggles a status cursor that steps Left/Right across every
+  combatant carrying something. Content unchanged, no save bump, one tip row, one new
+  `ScreenShot` fixture.
+
+  Six things worth carrying:
+
+  - **The cursor is a sub-state and still does not belong in `CombatState`,** which is the first time
+    risk 4 has had a real exception and worth stating as one. `CombatState` is the *fight's* machine:
+    `TryPlayCard`, `TryEndTurn` and the enemy loop all gate on it and it advances on combat events. A
+    reading mode in there would have to be saved and restored around every enemy turn and could not
+    be open *during* one — which is exactly when a player wants to read the board. What risk 4
+    actually forbids is loose booleans, and that is honoured: the cursor is one field,
+    `Combatant? _statusCursorTarget`, whose null-ness *is* the mode, beside `_armedCard` and
+    `_keyboardTargetEnemy` which are the same shape for the same reason.
+  - **A panel needs reasons, not a show and a hide.** An enemy's can be wanted by the mouse, by the
+    target lock and by the cursor at once, so cycling the cursor past a locked enemy took down a
+    panel the lock was still holding. `CardView` had already solved this exactly
+    (`_hovered`/`_focusShowing`/`_inspecting` behind one `RefreshKeywordTooltip`), and
+    `ScreenSmokeTest.TestKeywordTooltipFollowsHoverAndFocusIndependently` exists because one flag
+    could not tell two reasons apart. Same shape in `EnemyView` and on the player's row, and the
+    assertion is the same one: measured, collapsing the three reasons to a single flag fails one
+    check and nothing else.
+  - **The precedence in that funnel is a layout fact, not a taste.** An enemy's panel places itself
+    *outward*, so the leftmost creature's lands in the left margin — which is where the player's own
+    panel hangs off the top-left column. They do not crowd each other, they cover each other
+    outright. The cursor is a reading mode and outranks hover and lock while it is open, which is
+    `CardInspectView` suppressing the keyword panel it would otherwise paint over, one overlay along.
+    **Only a screenshot shows this**; every assertion about either panel was green.
+  - **The panel had no bound at all, and a status row is what found it.** `HoverTooltip` grows one
+    box per thing it explains, which a card (three keywords at most) never tested. `AfterCombatReady`
+    already leaves the player holding seven statuses, so the very first shot of the new panel ran off
+    the bottom of the canvas — clamped as high as the viewport allows and then simply overflowing.
+    It wraps into columns now, and the mechanism is the interesting half: a box's height is a wrapped
+    `Label`'s height and is **not final on the frame it is built**, so the obvious single pass
+    measured 40px estimates, split fifteen boxes into two columns, latched, and fixed nothing —
+    1229px against a 648px canvas, with the wrap visibly "working". Recomputing every frame and
+    applying only a changed assignment is what converges. Two smaller traps inside it: the column
+    budget has to count the 4px separations it also applies (a seven-box column overshot by exactly
+    24px), and `Control.Size` clamps *up* to the minimum and never back down, so a panel that split
+    into two columns kept the height it had as one — `ResetSize()`, and it is not cosmetic, because
+    the placement clamp positions off `Size`.
+  - **The staleness rule was already written and only half applied.** `EnemyView.Refresh` rebuilt an
+    open panel when the *move* changed, because a drifted telegraph is this genre's canonical bad
+    bug. A status stack is the same bug in the same panel — "Weak 2" over a creature holding Weak 1 —
+    and now both halves rebuild, on the enemy and on the player. `StatusRow.SameStatuses` is the diff,
+    in one place because the row and its panel disagreeing about what changed is the drift the file
+    exists to prevent one level down.
+  - **An assertion about the panel is not an assertion about the cursor.** The first version of
+    "the cursor closes when its target runs out of statuses" checked that no panel was left, and
+    passed with `RefreshStatusCursor` deleted outright — the rebuild in `RefreshPlayerInfo` already
+    finds nothing to draw and `Show` returns null for an empty box list. What survived was worse than
+    a stale panel: a mode invisibly still on, holding the arrow keys away from the hand with nothing
+    on screen to explain why. It asserts the field and the arrow keys now.
 - **Music is two tracks.** `ambient` and `combat`, selected by one ternary in
   `AudioManager.PlayMusicForState`, plus two stingers. No per-act music, no boss track. Because
   `AudioMusic` synthesises rather than loads, per-act and boss variants are parameter work, not an

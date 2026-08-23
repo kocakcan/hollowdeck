@@ -22,10 +22,14 @@ namespace Hollowdeck.UI;
 // silently missing an arm), so it gets the same treatment: one switch, and a
 // smoke test that walks StatusType and fails on a missing entry.
 //
-// Blurb is the body sentence only, with no name prefix - the hover panel puts
-// the name in its own coloured title line, and StatusTooltip re-attaches it for
-// the icon tooltips, which is why that composition lives here too rather than
-// being re-derived by each caller.
+// Blurb is the body sentence only, with no name prefix - every panel that shows
+// it puts the name in its own coloured title line.
+//
+// There used to be a StatusTooltip here that spliced the two back together
+// ("Weak 2: attacks deal 25% less damage.") for the status icons, which were the
+// last surface on stock Godot TooltipText. Those are HoverTooltip boxes now
+// (StatusRow.Boxes), so the title line does the work the splice was doing and
+// the composer went with its last caller.
 public static class Keywords
 {
     // A word that can appear in generated card/intent text, plus how the hover
@@ -93,13 +97,7 @@ public static class Keywords
     public static Color Color(StatusType status) =>
         StatusRow.IsDebuff(status) ? UiTheme.Palette.StatusDebuff : UiTheme.Palette.StatusBuff;
 
-    // The icon tooltips in combat, where the player is looking at a specific
-    // stack and wants that stack's numbers: "Weak 2: attacks deal 25% less
-    // damage. Wears off by 1 each turn."
-    public static string StatusTooltip(StatusType status, int amount) =>
-        $"{status} {amount}: {Decapitalise(Blurb(status, amount))}";
-
-    // Pass an amount for the icon tooltips (the numbers the player currently
+    // Pass an amount for the status panel (the numbers the player currently
     // has); pass nothing for the card hover panel, which explains what the
     // word means before any of it is on the board.
     //
@@ -180,11 +178,4 @@ public static class Keywords
         // smoke test at build time, not crash a combat screen at runtime.
         _ => amount is { } n ? $"{status} {n}." : $"{status}.",
     };
-
-    // StatusTooltip reads "<Name> <n>: <blurb>", so the blurb's leading capital
-    // has to go. Only the first character, and only if it is one - the arms
-    // above are written as standalone sentences because that is the form the
-    // hover panel needs, and this is the one caller that needs the other.
-    private static string Decapitalise(string sentence) =>
-        sentence.Length == 0 ? sentence : char.ToLowerInvariant(sentence[0]) + sentence[1..];
 }

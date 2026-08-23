@@ -17,7 +17,15 @@ namespace Hollowdeck.UI;
 // arrow-key card selection and arrow-key enemy target-locking have no mouse
 // motion to fire it. Callers drive Show/Hide from whichever input path
 // happened, and the two behave identically because they run the same code.
-public partial class HoverTooltip : VBoxContainer
+// The root is an HBoxContainer of stacked columns rather than one column,
+// which matters only in the case that made it necessary: a combatant carrying
+// eight statuses. The panel grows one box per thing it explains and had no
+// bound at all, so a tall stack was clamped as high as the viewport allows and
+// then simply ran off the bottom - a readout whose last entries cannot be read.
+// Wrapping into a second column is the whole fix, and it is measured rather than
+// estimated: box heights are only known after a layout pass, so Balance runs
+// from _Process on the first frame they are real.
+public partial class HoverTooltip : HBoxContainer
 {
     // Above PileViewPopup's own ZIndex of 2000. The popup is the deepest
     // overlay in the game and its cards are focusable, so a tooltip that
@@ -26,13 +34,19 @@ public partial class HoverTooltip : VBoxContainer
     private const int OverlayZIndex = 2500;
 
     private const float BoxWidth = 200f;
+
+    // The gap between stacked boxes, held as a constant because Balance has to
+    // count it as well as apply it: a column of seven boxes carries six of these
+    // and a budget that ignored them overshot the canvas by exactly that much.
+    private const int BoxSeparation = 4;
     private const float AnchorGap = 8f;
     private const float ViewportMargin = 8f;
 
-    // Where the panel sits relative to what it explains. Two hosts, two
+    // Where the panel sits relative to what it explains. Three hosts, three
     // answers: a card is a small box in a row of them with clear air above it,
     // an enemy is a 220x300 view whose top edge is already near the top of the
-    // screen.
+    // screen, and the player's status row is in the top-left corner underneath
+    // the run's own chrome.
     public enum Placement
     {
         // Above the anchor, flipping below when there is no room. Cards.
@@ -46,10 +60,24 @@ public partial class HoverTooltip : VBoxContainer
         // decide about. Facing outward is what keeps a left-hand enemy's panel
         // off the enemy standing next to it.
         BesideAnchor,
+
+        // Below the anchor, always - no flip. The player's status row, which is
+        // the bottom entry of the top-left column, and the one anchor in the
+        // game both other answers get wrong. AboveAnchor *finds* room up there
+        // and spends it painting over the gold chip and the relic grid, which
+        // are exactly what a player reading their own statuses may also be
+        // reading; BesideAnchor aims outward from the middle of the screen,
+        // which from the left column means off the edge, so ClampX drags it
+        // straight back over the row. Below is empty backdrop down to the hand.
+        BelowAnchor,
     }
 
     private Control? _anchor;
     private Placement _placement;
+
+    // The boxes in roster order, kept because the columns they live in are a
+    // layout answer that gets recomputed and the order is not.
+    private readonly List<Control> _boxes = new();
 
     // Parented to the current scene rather than to the anchor: the anchor is
     // often inside a ScrollContainer (the card picker, the deck popup) or a
@@ -69,8 +97,14 @@ public partial class HoverTooltip : VBoxContainer
             _anchor = anchor,
             _placement = placement,
         };
-        tooltip.AddThemeConstantOverride("separation", 4);
-        foreach (var entry in entries) tooltip.AddChild(BuildBox(entry));
+        tooltip.AddThemeConstantOverride("separation", BoxSeparation);
+        var column = tooltip.NewColumn();
+        foreach (var entry in entries)
+        {
+            var box = BuildBox(entry);
+            tooltip._boxes.Add(box);
+            column.AddChild(box);
+        }
 
         anchor.GetTree().CurrentScene.AddChild(tooltip);
 
@@ -79,9 +113,12 @@ public partial class HoverTooltip : VBoxContainer
         // frame on, once Size reflects the actual content. Rough in the same
         // *direction* the corrected position will be, so the first frame isn't
         // a visible jump across the screen.
-        tooltip.GlobalPosition = placement == Placement.BesideAnchor
-            ? anchor.GlobalPosition + new Vector2(anchor.Size.X + AnchorGap, 0)
-            : anchor.GlobalPosition + new Vector2(0, -40 * entries.Count - AnchorGap);
+        tooltip.GlobalPosition = placement switch
+        {
+            Placement.BesideAnchor => anchor.GlobalPosition + new Vector2(anchor.Size.X + AnchorGap, 0),
+            Placement.BelowAnchor => anchor.GlobalPosition + new Vector2(0, anchor.Size.Y + AnchorGap),
+            _ => anchor.GlobalPosition + new Vector2(0, -40 * entries.Count - AnchorGap),
+        };
         return tooltip;
     }
 
@@ -108,7 +145,100 @@ public partial class HoverTooltip : VBoxContainer
             return;
         }
 
+        Balance();
         GlobalPosition = Clamp(_anchor.GetGlobalRect());
+    }
+
+    /// How many things this panel explains, across however many columns it took.
+    /// The columns are a layout answer; the box count is the readout.
+    public int BoxCount => _boxes.Count;
+
+    // Wrap the stack into as many columns as the viewport's height needs, once
+    // the boxes have real heights. Greedy and in roster order, so a box never
+    // moves past one that was authored before it - the panel reads top to bottom
+    // then left to right, which is the order Keywords.All hands them over in.
+    //
+    // Recomputed every frame rather than latched after the first pass, and that
+    // is not defensiveness. A box's height is a wrapped Label's height, which is
+    // not final on the frame the box is created: measured, an early single pass
+    // split fifteen boxes off heights around 40px and produced columns that were
+    // really 1229px tall - a wrap that ran, latched, and fixed nothing. Applying
+    // only an assignment that differs is what keeps re-running it free.
+    private void Balance()
+    {
+        if (_boxes.Count == 0 || _boxes.Any(box => box.Size.Y <= 0f)) return;
+
+        float budget = GetViewportRect().Size.Y - (ViewportMargin * 2f);
+        var wanted = new List<int>(_boxes.Count);
+        int column = 0;
+        float used = 0f;
+        foreach (var box in _boxes)
+        {
+            // Never break onto an empty column: a single box taller than the
+            // whole budget still has to go somewhere, and starting a fresh one
+            // for it would leave an empty column behind every time.
+            float gap = used > 0f ? BoxSeparation : 0f;
+            if (used > 0f && used + gap + box.Size.Y > budget)
+            {
+                column++;
+                used = 0f;
+                gap = 0f;
+            }
+
+            wanted.Add(column);
+            used += gap + box.Size.Y;
+        }
+
+        if (AlreadyLaidOut(wanted)) return;
+
+        while (GetChildCount() <= wanted[^1]) NewColumn();
+        for (int i = 0; i < _boxes.Count; i++)
+        {
+            var target = GetChild<VBoxContainer>(wanted[i]);
+            if (_boxes[i].GetParent() == target) continue;
+            _boxes[i].GetParent().RemoveChild(_boxes[i]);
+            target.AddChild(_boxes[i]);
+        }
+
+        // Trailing columns a narrower split emptied out. An empty VBoxContainer
+        // still takes the HBox's separation, so leaving them shifts the panel.
+        for (int i = GetChildCount() - 1; i > wanted[^1]; i--)
+        {
+            var stale = GetChild(i);
+            RemoveChild(stale);
+            stale.QueueFree();
+        }
+
+        // Control.Size clamps *up* to the minimum and never back down, so a
+        // panel that split fifteen boxes into two columns kept the height it had
+        // while they were one - which is not cosmetic here, because Clamp
+        // positions off Size and would go on holding the panel against a bottom
+        // edge it no longer reaches. Measured: without this the wrap runs, the
+        // columns are right, and the panel still reports 1229px.
+        ResetSize();
+    }
+
+    private bool AlreadyLaidOut(List<int> wanted)
+    {
+        for (int i = 0; i < _boxes.Count; i++)
+        {
+            if (wanted[i] >= GetChildCount()) return false;
+            if (_boxes[i].GetParent() != GetChild(wanted[i])) return false;
+        }
+
+        return GetChildCount() == wanted[^1] + 1;
+    }
+
+    private VBoxContainer NewColumn()
+    {
+        var column = new VBoxContainer
+        {
+            MouseFilter = MouseFilterEnum.Ignore,
+            SizeFlagsVertical = SizeFlags.ShrinkBegin,
+        };
+        column.AddThemeConstantOverride("separation", BoxSeparation);
+        AddChild(column);
+        return column;
     }
 
     // Above the anchor by default - that is where the reference layout puts it
@@ -118,9 +248,14 @@ public partial class HoverTooltip : VBoxContainer
     private Vector2 Clamp(Rect2 anchorRect)
     {
         var screen = GetViewportRect().Size;
-        return _placement == Placement.BesideAnchor
-            ? new Vector2(ClampX(BesideX(anchorRect, screen), screen), ClampY(BesideY(anchorRect), screen))
-            : new Vector2(ClampX(anchorRect.Position.X, screen), ClampY(AboveOrBelowY(anchorRect), screen));
+        return _placement switch
+        {
+            Placement.BesideAnchor =>
+                new Vector2(ClampX(BesideX(anchorRect, screen), screen), ClampY(BesideY(anchorRect), screen)),
+            Placement.BelowAnchor =>
+                new Vector2(ClampX(anchorRect.Position.X, screen), ClampY(anchorRect.End.Y + AnchorGap, screen)),
+            _ => new Vector2(ClampX(anchorRect.Position.X, screen), ClampY(AboveOrBelowY(anchorRect), screen)),
+        };
     }
 
     private float AboveOrBelowY(Rect2 anchorRect)

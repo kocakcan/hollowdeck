@@ -52,6 +52,10 @@
     "text": "A ? room is never an Elite. It is a gamble, never an ambush."
   },
   {
+    "id": "status_cursor",
+    "text": "Press {hd_statuses} in combat to step through every status on the board."
+  },
+  {
     "id": "view_draw_pile",
     "text": "Press {hd_pile_draw} to read your draw pile before you commit a card."
   },

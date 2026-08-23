@@ -1307,12 +1307,26 @@ public partial class EffectSmokeTest : Node
             System.Enum.GetValues<StatusType>().All(s => Keywords.All.Any(e => e.Keyword == s.ToString())),
             "a status missing from Keywords.All never gets highlighted or explained in card text");
 
-        // StatusRow's icon tooltips are the one caller that re-attaches the
-        // name, and their wording is load-bearing enough to pin: this is the
-        // text a player reads to learn what the number on the icon means.
-        Check("status_tooltip_composes_name_amount_and_blurb",
-            Keywords.StatusTooltip(StatusType.Strength, 3) == "Strength 3: attacks deal +3 damage.",
-            $"got '{Keywords.StatusTooltip(StatusType.Strength, 3)}'");
+        // StatusRow's panel is the one caller that re-attaches the name, and its
+        // wording is load-bearing enough to pin: this is the text a player reads
+        // to learn what the number on the icon means. The name is the box title
+        // and the sentence is the body, which is why nothing splices them any
+        // more - Keywords.StatusTooltip and its Decapitalise went with the stock
+        // TooltipText they were written for.
+        var strong = new PlayerCombatant { Name = "P", MaxHp = 1, CurrentHp = 1 };
+        strong.Statuses[StatusType.Strength] = 3;
+        var box = StatusRow.Boxes(strong).Single();
+        Check("status_box_titles_the_live_stack_and_bodies_the_blurb",
+            box.Keyword == "Strength 3" && box.Blurb == "Attacks deal +3 damage.",
+            $"got title '{box.Keyword}', body '{box.Blurb}'");
+
+        // The row and the panel are one readout, so a status the row skips must
+        // not appear in the panel. Populate drops a zero; Boxes has to agree, or
+        // a decayed status is explained in prose beside an icon that is gone.
+        strong.Statuses[StatusType.Weak] = 0;
+        Check("status_boxes_skip_a_status_the_row_would_not_draw",
+            StatusRow.Boxes(strong).Count == 1,
+            $"got {StatusRow.Boxes(strong).Count} boxes for one live status and one at zero");
     }
 
     // An enemy's telegraph is the same EffectSpecs as a card, described from the
