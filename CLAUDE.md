@@ -88,7 +88,7 @@ of them by mutating the guard rather than by reading it.
 | `RunManager` | run state and scene transitions |
 | `AudioManager` | procedural SFX/music playback, Music/SFX bus split |
 | `MetaProgressionManager` | cross-run unlocks, persisted separately from run state |
-| `SettingsManager` | volumes, fullscreen, reduce-motion |
+| `SettingsManager` | volumes, fullscreen, reduce-motion, animation speed |
 
 **Screen flow:** `RunManager` drives MainMenu → RunSetupScreen → MapScreen → {Combat, Elite, Event,
 Rest, Shop, Treasure} → RewardScreen → back to MapScreen → RunEnd → MetaProgressionScreen.
@@ -403,9 +403,14 @@ top-left corner no longer maps to canvas `(0, 0)` (see the mouse note in the `sm
   A curve is a duration *and* a transition *and* an ease held together, because they are one
   decision — `MotionCurve.Over` changes the period and cannot change the shape, which is what lets
   a fog bank drift for 14 seconds without also picking its own easing. `Motion.Seconds` is the one
-  place a period becomes a number, and therefore the one place an animation-speed setting
-  multiplies — `Tween.Wait` routes bare delays through it too, since a stagger that did not scale
-  with the sequence around it would invert the readout it exists to create. Two curves are `InOut`
+  place a period becomes a number, and therefore **the one place the animation-speed setting
+  multiplies** — `Tween.Wait` routes bare delays through it too, since a stagger that did not scale
+  with the sequence around it would invert the readout it exists to create, and so do the three
+  `_Process` frame steppers and the two raw `SceneTreeTimer` beats that are not tweens at all
+  (`SpriteAnimator`'s cadence — which carries every `CombatFx` burst with it — `GlowRing`,
+  `CombatManager`'s enemy pacing, `CombatScreen`'s hit-stop). A timer is invisible to the tween scan
+  because it is not a tween, so `TestNoRawTimerEscapesTheAnimationSpeedSetting` is its own sweep.
+  `AudioManager` stays outside all of it: a crossfade is not juice. Two curves are `InOut`
   (`Fade`, `Drift`) and the rest are `Out`: a loop and a disappearance are the two cases where
   "arriving" is the wrong verb. ART_SPEC §11; `PixelSpecSmokeTest` fails a bare
   `TweenProperty`/`TweenInterval`/`SetTrans`/`SetEase` anywhere under `scripts/` (the exemption is

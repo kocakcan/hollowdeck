@@ -39,6 +39,14 @@ public partial class PixelSpecSmokeTest : Node
 
     public override void _Ready()
     {
+        // One guard around the whole sequence rather than around the four
+        // frame-driven tests, so a test added later inherits it - the lesson
+        // ScreenSmokeTest's single RunSaveGuard cost. Motion.Seconds divides
+        // every period in here by the developer's saved animation speed, and a
+        // tick budget measured against a moved cadence is a suite that fails on
+        // a setting rather than on a defect.
+        using var animationSpeed = AnimationSpeedGuard.Protect();
+
         TestSpritesAreOnLegalGrid();
         TestBackgroundTilesAreOnLegalGrid();
         TestIconsAreOnLegalGrid();
@@ -73,6 +81,10 @@ public partial class PixelSpecSmokeTest : Node
         TestNoScreenAuthorsItsOwnBackdrop();
         TestTheBackdropIsBuiltToSpec();
         TestDustMotesAreOnTheRampAtAnIntegerScale();
+        TestMotionSecondsCarriesTheAnimationSpeedSetting();
+        TestTheFrameSteppersScaleWithTheSetting();
+        TestATravellingBurstIsNotScaledTwice();
+        TestNoRawTimerEscapesTheAnimationSpeedSetting();
 
         GD.Print($"PixelSpecSmokeTest: {_pass} passed, {_fail} failed");
         GetTree().Quit(_fail == 0 ? 0 : 1);
@@ -1195,6 +1207,243 @@ public partial class PixelSpecSmokeTest : Node
         return seen;
     }
 
+    // ------------------------------------------------------------------
+    // ROADMAP Phase 11's animation-speed setting. Motion.Seconds is the single
+    // multiply, and these four are what keep it single: three that a period
+    // really does pass through it, and one that no new period slips past.
+    //
+    // All four move the setting themselves, so they sit *inside* the
+    // AnimationSpeedGuard that wraps _Ready and restore 1x on the way out - the
+    // guard restores the developer's real value when the suite ends.
+    // ------------------------------------------------------------------
+
+    private const string SpeedScratchPath = "user://settings_animspeed_test.json";
+
+    // A tick small enough that a cadence change is visible as a count rather
+    // than as a rounding, and deliberately not a divisor of any frame time in
+    // the project.
+    private const double SpeedProbeTick = 1.0 / 240.0;
+
+    private void TestMotionSecondsCarriesTheAnimationSpeedSetting()
+    {
+        // Read out of Motion.All rather than named, for the reason
+        // TestEveryMotionCurveIsUsed already drives that list: a curve renamed
+        // here is a check that stops testing what it says it does.
+        var curve = Motion.All[Motion.All.Count - 1];
+
+        SettingsManager.Instance.SetAnimationSpeed(1f, SpeedScratchPath);
+        double atOne = Motion.Seconds(curve);
+        Check("motion_seconds_is_identity_at_1x", Mathf.IsEqualApprox((float)atOne, curve.Seconds),
+            $"at 1x a {curve.Seconds}s curve resolved to {atOne}s - the funnel is not neutral " +
+            "at the default, so every existing duration in the game moved");
+
+        SettingsManager.Instance.SetAnimationSpeed(2f, SpeedScratchPath);
+        double atTwo = Motion.Seconds(curve);
+        Check("motion_seconds_halves_at_2x", Mathf.IsEqualApprox((float)atTwo, curve.Seconds / 2f),
+            $"at 2x a {curve.Seconds}s curve resolved to {atTwo}s, expected {curve.Seconds / 2f}s - " +
+            "the setting is a speed, so twice as fast is half the seconds");
+
+        // The failure the clamp lives on the *getter* for. LoadFrom writes
+        // _data directly and never sees a setter, so this is the only shape in
+        // which a zero can arrive - and a zero here is a division by zero that
+        // freezes every animation in the game with nothing thrown.
+        using (var file = Godot.FileAccess.Open(SpeedScratchPath, Godot.FileAccess.ModeFlags.Write))
+        {
+            file.StoreString("{ \"AnimationSpeed\": 0 }");
+        }
+        SettingsManager.Instance.LoadFrom(SpeedScratchPath);
+        double atZero = Motion.Seconds(curve);
+        Check("motion_seconds_survives_a_zeroed_save",
+            !double.IsNaN(atZero) && !double.IsInfinity(atZero) && atZero > 0,
+            $"a save file carrying AnimationSpeed 0 resolved a {curve.Seconds}s curve to {atZero}s - " +
+            "the clamp has moved off the getter, and LoadFrom bypasses every setter");
+
+        SettingsManager.Instance.SetAnimationSpeed(1f, SpeedScratchPath);
+    }
+
+    // The three _Process-driven cadences Motion.Seconds did not used to reach.
+    // Driven rather than scanned, and shaped as "how many ticks to advance one
+    // frame" rather than as a duration: a stepper that read the setting once at
+    // construction, or read it and then ignored it, is green to any static
+    // check and red to this one.
+    private void TestTheFrameSteppersScaleWithTheSetting()
+    {
+        int burstAtOne = TicksToAdvanceABurst(1f);
+        int burstAtTwo = TicksToAdvanceABurst(2f);
+        Check("a_combat_burst_scales_with_the_setting",
+            burstAtOne > 0 && burstAtTwo > 0 && burstAtTwo < burstAtOne,
+            $"a burst advanced its first frame after {burstAtOne} ticks at 1x and {burstAtTwo} at 2x - " +
+            "SpriteAnimator's cadence is outside Motion.Seconds, which also leaves every " +
+            "creature clip outside it");
+
+        int ringAtOne = TicksToAdvanceTheRing(1f);
+        int ringAtTwo = TicksToAdvanceTheRing(2f);
+        Check("the_glow_ring_scales_with_the_setting",
+            ringAtOne > 0 && ringAtTwo > 0 && ringAtTwo < ringAtOne,
+            $"the ring advanced after {ringAtOne} ticks at 1x and {ringAtTwo} at 2x - " +
+            $"GlowRing.FrameSeconds is compared raw instead of through Motion.Seconds");
+
+        SettingsManager.Instance.SetAnimationSpeed(1f, SpeedScratchPath);
+    }
+
+    // Ticks until the burst leaves its opening frame, or 0 if it never does
+    // inside a generous budget. Counting the *change* rather than asserting a
+    // duration is what keeps this readable at both ends of the range.
+    private int TicksToAdvanceABurst(float speed)
+    {
+        SettingsManager.Instance.SetAnimationSpeed(speed, SpeedScratchPath);
+
+        var host = new Control();
+        AddChild(host);
+        CombatFx.Play(host, new Vector2(200, 120), CombatFx.Impact);
+
+        var rect = host.GetChildren().OfType<TextureRect>().FirstOrDefault();
+        var animator = rect?.GetChildren().OfType<SpriteAnimator>().FirstOrDefault();
+        if (rect is null || animator is null)
+        {
+            host.QueueFree();
+            return 0;
+        }
+
+        string opening = rect.Texture?.ResourcePath ?? "<null>";
+        int ticks = 0;
+        for (int i = 1; i <= 600; i++)
+        {
+            animator._Process(SpeedProbeTick);
+            if ((rect.Texture?.ResourcePath ?? "<null>") != opening) { ticks = i; break; }
+        }
+
+        host.QueueFree();
+        return ticks;
+    }
+
+    private int TicksToAdvanceTheRing(float speed)
+    {
+        SettingsManager.Instance.SetAnimationSpeed(speed, SpeedScratchPath);
+
+        var host = new Control();
+        var ring = GlowRing.Attach(host, new[] { "panel" }, c => ChromeStyles.TargetLockStyle(c), GlowRing.Gold);
+        var opening = ((StyleBoxFlat)host.GetThemeStylebox("panel")).BorderColor;
+
+        int ticks = 0;
+        for (int i = 1; i <= 600; i++)
+        {
+            ring._Process(SpeedProbeTick);
+            if (((StyleBoxFlat)host.GetThemeStylebox("panel")).BorderColor != opening) { ticks = i; break; }
+        }
+
+        ring.Stop();
+        host.QueueFree();
+        return ticks;
+    }
+
+    // The trap on the other side of the funnel, and the reason CombatFx needed
+    // no edit at all. PlayTravelling fits its tween to the frame run
+    // (TravelFrameSeconds * frames * TravelFraction) and hands that to
+    // Motion.Jolt.Over, which scales it once; SpriteAnimator scales the frames
+    // by the same factor independently. Scaling `run` as well - the obvious
+    // reading of "put every period through the funnel" - would land the blade
+    // at half its intended point in the run, which is exactly the
+    // weapon-arrives-after-the-hit failure CombatFx's own comment describes.
+    //
+    // Asserted as the frame the blade lands *on*, at two speeds, because that
+    // is the thing the constants exist to control and it is invariant by
+    // design. A ratio of the two constants would be a tautology.
+    private void TestATravellingBurstIsNotScaledTwice()
+    {
+        int landingFrameAtOne = FrameABladeLandsOn(1f);
+        int landingFrameAtTwo = FrameABladeLandsOn(2f);
+
+        Check("a_travelling_burst_lands_on_the_same_frame_at_every_speed",
+            landingFrameAtOne > 0 && landingFrameAtOne == landingFrameAtTwo,
+            $"a blade landed on frame {landingFrameAtOne} at 1x and frame {landingFrameAtTwo} at 2x - " +
+            "its travel and its frames are being scaled by different amounts, so the blade no " +
+            "longer arrives on the drawn-edge frame (see CombatFx.PlayTravelling)");
+
+        SettingsManager.Instance.SetAnimationSpeed(1f, SpeedScratchPath);
+    }
+
+    // Steps the travel tween and the frame stepper by the same delta and
+    // reports which frame index the rect had reached when the tween finished.
+    // CustomStep rather than yielding, for this file's usual reason: a suite
+    // asserts inside _Ready and never sees an idle frame, which is also why
+    // stepping by hand cannot double up with the tree's own processing.
+    private int FrameABladeLandsOn(float speed)
+    {
+        SettingsManager.Instance.SetAnimationSpeed(speed, SpeedScratchPath);
+
+        var host = new Control();
+        AddChild(host);
+
+        // Godot exposes no per-node tween list, so the travel tween is found by
+        // diffing the tree's processed set across the call that creates it.
+        // Safe here precisely because the suite never yields: nothing else
+        // starts or finishes a tween between these two reads.
+        var before = GetTree().GetProcessedTweens().ToHashSet();
+        CombatFx.PlayTravelling(host, new Vector2(37f, 211f), new Vector2(613f, 92f), CombatFx.Swipe);
+        var tween = GetTree().GetProcessedTweens().FirstOrDefault(t => !before.Contains(t));
+
+        var rect = host.GetChildren().OfType<TextureRect>().FirstOrDefault();
+        var animator = rect?.GetChildren().OfType<SpriteAnimator>().FirstOrDefault();
+        if (rect is null || animator is null || tween is null)
+        {
+            host.QueueFree();
+            return 0;
+        }
+
+        var seen = new List<string> { rect.Texture?.ResourcePath ?? "<null>" };
+        int landed = 0;
+        for (int i = 1; i <= 600; i++)
+        {
+            bool stillRunning = tween.CustomStep(SpeedProbeTick);
+            animator._Process(SpeedProbeTick);
+
+            string current = rect.Texture?.ResourcePath ?? "<null>";
+            if (current != seen[seen.Count - 1]) seen.Add(current);
+
+            if (!stillRunning) { landed = seen.Count; break; }
+        }
+
+        host.QueueFree();
+        return landed;
+    }
+
+    // The scan half. Motion.Seconds only stays the single multiply while every
+    // period actually goes through it, and a raw SceneTreeTimer is the one
+    // shape the tween scan above cannot see - it is not a Tween call at all.
+    // Two production sites today (CombatManager's enemy pacing, CombatScreen's
+    // hit-stop) and both name Motion.Seconds on the line; this is what stops a
+    // third arriving outside the setting.
+    //
+    // scripts/debug is exempt because a suite's own wall-clock waits are a
+    // budget rather than an animation, and scaling them with the setting under
+    // test is precisely backwards.
+    private void TestNoRawTimerEscapesTheAnimationSpeedSetting()
+    {
+        var findings = new List<string>();
+        foreach (string path in FilesUnder("res://scripts", ".cs"))
+        {
+            if (path.Contains("/debug/")) continue;
+
+            using var reader = Godot.FileAccess.Open(path, Godot.FileAccess.ModeFlags.Read);
+            if (reader is null) continue;
+
+            for (int line = 1; !reader.EofReached(); line++)
+            {
+                string text = reader.GetLine();
+                if (text.TrimStart().StartsWith("//")) continue;
+                if (!text.Contains("CreateTimer(")) continue;
+                if (text.Contains("Motion.Seconds")) continue;
+                findings.Add($"{path}:{line}");
+            }
+        }
+
+        Check("every_raw_timer_goes_through_the_animation_speed_funnel", findings.Count == 0,
+            $"{findings.Count} site(s) create a SceneTreeTimer without Motion.Seconds " +
+            $"({string.Join(", ", findings)}) - a hold outside the funnel keeps its period while " +
+            "the sequence around it speeds up, which inverts the beat it exists to create");
+    }
+
     private void TestTheGlowRingActuallyAdvances()
     {
         var seen = TickRing(new[] { "panel" }, c => ChromeStyles.TargetLockStyle(c), GlowRing.Gold, 8, out _);
@@ -1708,12 +1957,12 @@ public partial class PixelSpecSmokeTest : Node
     // The audio exemption is a *property*, not a file, and the difference is
     // the whole argument. What ART_SPEC section 11 actually says is that
     // `volume_db` is not motion: nothing on screen moves, and the
-    // animation-speed setting Motion.Seconds exists to host must not cut a
-    // music crossfade short. Exempting AudioManager.cs wholesale would have
-    // covered a mute-indicator flash or a bus-meter nudge added to that file
-    // later - visible motion, silently outside the vocabulary and outside the
-    // future setting, with the exemption's own stated reason not applying to
-    // it. The predicate should be the reason.
+    // animation-speed setting Motion.Seconds hosts must not cut a music
+    // crossfade short. Exempting AudioManager.cs wholesale would have covered a
+    // mute-indicator flash or a bus-meter nudge added to that file later -
+    // visible motion, silently outside the vocabulary and outside the setting,
+    // with the exemption's own stated reason not applying to it. The predicate
+    // should be the reason.
     private const string ExemptTweenProperty = "volume_db";
 
     private static IEnumerable<(string Path, int Line, string Detail)> ScanSourceForRawTweens()

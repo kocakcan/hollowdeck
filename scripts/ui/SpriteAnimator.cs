@@ -167,7 +167,11 @@ public sealed partial class SpriteAnimator : Node
     {
         if (!_clips.TryGetValue(IdleClip, out var frames)) return;
         _frame = (int)(GD.Randf() * frames.Length) % frames.Length;
-        _elapsed = GD.Randf() * (FrameTime.TryGetValue(IdleClip, out double t) ? t : DefaultFrameTime);
+        // Scaled, like _Process's cadence: an offset drawn against the unscaled
+        // frame time would be up to a whole frame long at 2x, which is a phase
+        // scatter that skips rather than scatters.
+        _elapsed = GD.Randf() * Motion.Seconds(
+            FrameTime.TryGetValue(IdleClip, out double t) ? t : DefaultFrameTime);
         ApplyFrame();
     }
 
@@ -293,7 +297,13 @@ public sealed partial class SpriteAnimator : Node
         if (_held) return;
 
         _elapsed += delta;
-        double perFrame = _frameTime ?? (FrameTime.TryGetValue(_clip, out double t) ? t : DefaultFrameTime);
+        // Through Motion.Seconds, which is what puts every creature clip and
+        // every CombatFx burst (they all arrive via AttachOneShot) inside the
+        // animation-speed setting. Resolved into a local rather than called
+        // twice: the setting can move between the compare and the subtract, and
+        // a frame credited at one cadence and debited at another drifts.
+        double perFrame = Motion.Seconds(
+            _frameTime ?? (FrameTime.TryGetValue(_clip, out double t) ? t : DefaultFrameTime));
         if (_elapsed < perFrame) return;
         _elapsed -= perFrame;
 

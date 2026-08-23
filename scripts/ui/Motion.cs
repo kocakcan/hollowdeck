@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Godot;
+using Hollowdeck.Run;
 
 namespace Hollowdeck.UI;
 
@@ -104,24 +105,47 @@ public static class Motion
     };
 
     /// The one place a curve's period becomes a number of seconds, and
-    /// therefore the one place ROADMAP Phase 11's animation-speed setting has
-    /// to multiply. It is deliberately a function with one caller rather than a
-    /// field nothing writes: a `Scale` field sitting at 1f forever is dead
-    /// state no assertion can see, where a funnel is a place to put the
-    /// multiply when the setting lands.
+    /// therefore the one place the animation-speed setting multiplies.
+    public static double Seconds(MotionCurve curve) => Seconds(curve.Seconds);
+
+    /// The same funnel for a bare duration - a hold, a stagger, a lag, and a
+    /// frame stepper's cadence. These do not have a shape to pick, so they are
+    /// not curves, but they are inside the same *sequence* as things that are:
+    /// at 0.5x, a ChromeStyles ghost bar whose drain scaled and whose 0.15s lag
+    /// did not would start draining after the real bar had already finished,
+    /// inverting the readout. Every TweenInterval in the project goes through
+    /// Tween.Wait for that reason, and the three _Process frame steppers
+    /// (SpriteAnimator's per-clip cadence, GlowRing.FrameSeconds,
+    /// CombatFx.FrameSeconds through AttachOneShot) plus the two raw
+    /// SceneTreeTimer beats (CombatManager's enemy pacing, CombatScreen's
+    /// hit-stop) come through here for the same one.
+    ///
+    /// `double` rather than `float` so a frame time fits without a cast at
+    /// every stepper; float callers bind implicitly, so no tween site moved.
+    ///
+    /// Dividing, because the setting is a *speed*: 2x is twice as fast, which
+    /// is half the seconds. SettingsManager.MinAnimationSpeed is positive and
+    /// clamped on the getter, which is what makes the zero arm unwritable
+    /// rather than merely unwritten.
+    ///
+    /// Read live rather than cached into a field here: one source of truth, no
+    /// init ordering to get wrong, and a `Scale` field written from elsewhere
+    /// would be the second copy. The null-coalesce covers a suite that touches
+    /// Motion before the autoload has settled.
     ///
     /// Note that a speed setting cannot be Engine.TimeScale - CombatScreen's
     /// hit-stop comment already argued that out, since the same dial would
-    /// rescale CombatManager's turn pacing.
-    public static double Seconds(MotionCurve curve) => Seconds(curve.Seconds);
-
-    /// The same funnel for a bare duration - a hold, a stagger, a lag. These do
-    /// not have a shape to pick, so they are not curves, but they are inside the
-    /// same *sequence* as things that are: at 0.5x, a ChromeStyles ghost bar
-    /// whose drain scaled and whose 0.15s lag did not would start draining after
-    /// the real bar had already finished, inverting the readout. Every
-    /// TweenInterval in the project goes through Tween.Wait for that reason.
-    public static double Seconds(float seconds) => seconds;
+    /// rescale CombatManager's turn pacing *and* every in-flight tween. And
+    /// AudioManager is deliberately outside this funnel: a crossfade is not
+    /// juice, which is what PixelSpecSmokeTest's `volume_db` exemption keeps
+    /// true.
+    ///
+    /// One asymmetry worth knowing: a Tween bakes its duration when it is
+    /// created, so changing the setting retimes the frame steppers immediately
+    /// and everything tween-driven only on its next build. SettingsScreen's
+    /// numeric readout exists because of that.
+    public static double Seconds(double seconds) =>
+        seconds / (SettingsManager.Instance?.AnimationSpeed ?? 1f);
 
     /// The only way a tween in this project animates a property. Applies the
     /// curve's duration, transition and ease together, which is what makes

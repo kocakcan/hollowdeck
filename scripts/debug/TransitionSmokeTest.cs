@@ -42,6 +42,17 @@ public partial class TransitionSmokeTest : Node
         // than inheriting whatever the machine happens to have; assuming the
         // default is how these four checks failed the first time they ran.
         settings.SetReduceMotion(false, ScratchPath);
+
+        // And the animation speed, for the same reason one paragraph up rather
+        // than for a new one: Motion.Seconds divides the fade's period by it, and
+        // TestFadeCoversThenClears samples alpha once per process frame. Measured
+        // at 2x, the opaque plateau is shorter than the gap between two samples
+        // and fade_reaches_full_black goes red on a setting that has nothing to do
+        // with the fade. Pinned here, beside ReduceMotion, rather than through
+        // AnimationSpeedGuard, because this file already restores the real values
+        // itself at the end and two restore mechanisms would fight.
+        settings.SetAnimationSpeed(1f, ScratchPath);
+
         await TestFadeCoversThenClears(fade);
         TestRestartingMidFadeStillCompletes(fade);
 

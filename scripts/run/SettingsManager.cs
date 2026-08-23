@@ -16,6 +16,17 @@ public partial class SettingsManager : Node
 
     private const string SavePath = "user://settings.json";
 
+    // The animation-speed dial's range, public because SettingsScreen builds
+    // its slider from it and AudioSmokeTest asserts the clamp against it -
+    // three copies of 0.5 and 2.0 is three places for the slider to offer a
+    // value the getter then quietly refuses.
+    //
+    // The floor is load-bearing beyond taste: Motion.Seconds *divides* by this,
+    // so a positive minimum is what makes the divide-by-zero arm unwritable
+    // rather than merely unwritten.
+    public const float MinAnimationSpeed = 0.5f;
+    public const float MaxAnimationSpeed = 2f;
+
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -29,6 +40,16 @@ public partial class SettingsManager : Node
     public float SfxVolume => _data.SfxVolume;
     public bool Fullscreen => _data.Fullscreen;
     public bool ReduceMotion => _data.ReduceMotion;
+
+    // Clamped on the *getter*, not only in the setter below, and the difference
+    // is a real failure rather than belt-and-braces: LoadFrom deserializes
+    // straight into _data and bypasses every setter, so a hand-edited or
+    // truncated `"AnimationSpeed": 0` would reach Motion.Seconds as a division
+    // by zero and freeze every animation in the game with nothing thrown. Same
+    // argument as CardPool.WeightOf clamping rather than trusting its caller,
+    // for the same reason: the number arrives from a save file.
+    public float AnimationSpeed =>
+        Math.Clamp(_data.AnimationSpeed, MinAnimationSpeed, MaxAnimationSpeed);
 
     // What the window is doing *right now*, which is not the same question as
     // what _data.Fullscreen remembers: the player can go fullscreen with the OS
@@ -84,6 +105,16 @@ public partial class SettingsManager : Node
     public void SetReduceMotion(bool reduceMotion, string? path = null)
     {
         _data.ReduceMotion = reduceMotion;
+        SaveTo(path ?? SavePath);
+    }
+
+    // No Apply step, like SetReduceMotion above: the value is read live at each
+    // site (through Motion.Seconds) rather than pushed into a subsystem, so
+    // there is nothing to re-assert. The clamp here is the ordinary one; the
+    // one that matters is on the getter.
+    public void SetAnimationSpeed(float speed, string? path = null)
+    {
+        _data.AnimationSpeed = Math.Clamp(speed, MinAnimationSpeed, MaxAnimationSpeed);
         SaveTo(path ?? SavePath);
     }
 

@@ -30,6 +30,7 @@ public partial class AudioSmokeTest : Node
         TestUnknownCueDoesNotThrow();
         TestSettingsVolumeRoundTrip();
         TestVolumeChangesLeaveTheWindowAlone();
+        TestAnimationSpeedRoundTripsAndClamps();
 
         GD.Print($"AudioSmokeTest: {_pass} passed, {_fail} failed");
         GetTree().Quit(_fail == 0 ? 0 : 1);
@@ -201,6 +202,59 @@ public partial class AudioSmokeTest : Node
 
         // Restore real settings from disk so this test doesn't leave the
         // singleton pointed at scratch data for whatever runs after it.
+        settings.LoadFrom("user://settings.json");
+    }
+
+    // The animation-speed dial lives here rather than with the Motion
+    // assertions in PixelSpecSmokeTest because what is being checked is
+    // SettingsManager's persistence, which is this suite's half of the split -
+    // PixelSpecSmokeTest owns whether Motion.Seconds does anything with the
+    // number, this owns whether the number survives a save file.
+    private void TestAnimationSpeedRoundTripsAndClamps()
+    {
+        var settings = SettingsManager.Instance;
+
+        settings.SetAnimationSpeed(1.75f, ScratchPath);
+        settings.LoadFrom(ScratchPath);
+        Check("animation_speed_round_trip", Mathf.IsEqualApprox(settings.AnimationSpeed, 1.75f),
+            $"got {settings.AnimationSpeed}");
+
+        // A settings.json written before this setting existed. Absent has to
+        // read as 1x - which is not a default chosen for tidiness, it is what
+        // that file in fact played at - and it is why nothing bumped
+        // SettingsData.SaveVersion.
+        using (var file = FileAccess.Open(ScratchPath, FileAccess.ModeFlags.Write))
+        {
+            file.StoreString("{ \"SaveVersion\": 1, \"MasterVolume\": 1, \"ReduceMotion\": false }");
+        }
+        settings.LoadFrom(ScratchPath);
+        Check("animation_speed_absent_reads_as_1x", Mathf.IsEqualApprox(settings.AnimationSpeed, 1f),
+            $"a save with no AnimationSpeed key read as {settings.AnimationSpeed}, not 1 - an older " +
+            "settings file would silently change how fast the game animates");
+
+        // The clamp is on the getter, and this is the shape that proves it has
+        // to be: LoadFrom writes _data directly and never touches a setter, so
+        // a hand-edited or truncated file is the one route a value outside the
+        // range can arrive by. Zero in particular is a division by zero in
+        // Motion.Seconds - every animation in the game frozen, nothing thrown.
+        foreach ((string written, float expected) in new[]
+                 {
+                     ("0", SettingsManager.MinAnimationSpeed),
+                     ("-4", SettingsManager.MinAnimationSpeed),
+                     ("99", SettingsManager.MaxAnimationSpeed),
+                 })
+        {
+            using (var file = FileAccess.Open(ScratchPath, FileAccess.ModeFlags.Write))
+            {
+                file.StoreString($"{{ \"AnimationSpeed\": {written} }}");
+            }
+            settings.LoadFrom(ScratchPath);
+            Check($"animation_speed_clamps_{written.Replace("-", "minus")}",
+                Mathf.IsEqualApprox(settings.AnimationSpeed, expected),
+                $"a save carrying AnimationSpeed {written} read back as {settings.AnimationSpeed}, " +
+                $"expected {expected} - the clamp is not on the getter");
+        }
+
         settings.LoadFrom("user://settings.json");
     }
 

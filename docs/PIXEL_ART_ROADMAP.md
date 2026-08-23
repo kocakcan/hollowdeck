@@ -724,11 +724,17 @@ Five things are worth knowing before touching it:
   `TreasureScreen.PlayEntrance` each animate a transform and an alpha together and now pair
   `Land`/`Pop` with `Settle`/`Fade`.
 - **`Motion.Seconds` is a function, not a `Scale` field.** ROADMAP Phase 11's animation-speed setting
-  needs one place to multiply, and the tempting shape is a `public static float Scale = 1f`. That is
+  needed one place to multiply, and the tempting shape is a `public static float Scale = 1f`. That is
   dead state no assertion can observe. A funnel with one caller is a place to put the multiply
   without pretending the feature is half-built. (`Engine.TimeScale` is not available for it either —
   `CombatScreen`'s hit-stop comment already argued that out, since the same dial rescales
   `CombatManager`'s turn pacing.)
+
+  The setting has since shipped, and the funnel took it unchanged — it reads
+  `SettingsManager.AnimationSpeed` live rather than gaining the field, so there is still one source
+  of truth. What it did *not* take unchanged is its reach: three `_Process` frame steppers and two
+  raw `SceneTreeTimer` holds were never tweens and had to be routed in. ART_SPEC §11 carries the
+  rule.
 
 Two things this cost that are worth recording:
 

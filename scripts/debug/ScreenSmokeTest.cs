@@ -50,6 +50,7 @@ public partial class ScreenSmokeTest : Node
         // to remember it.
         using var saveGuard = RunSaveGuard.Protect();
 
+        await TestSettingsScreenAnimationSpeedRow();
         await TestKeywordTooltipOnANonInteractiveCard();
         await TestKeywordTooltipFollowsHoverAndFocusIndependently();
         await TestRewardScreenOpensQuietly();
@@ -118,6 +119,68 @@ public partial class ScreenSmokeTest : Node
     // Driven through focus rather than a synthesised mouse event because that
     // is the path with no OS input behind it - if the keyboard can raise the
     // panel, the mouse (which shares the code below the guard) can too.
+    // The animation-speed row, and the three ways it can be wired wrong while
+    // the setting itself works perfectly.
+    private async System.Threading.Tasks.Task TestSettingsScreenAnimationSpeedRow()
+    {
+        var settings = SettingsManager.Instance;
+        const string scratch = "user://settings_speedrow_test.json";
+        float original = settings.AnimationSpeed;
+        settings.SetAnimationSpeed(1.5f, scratch);
+
+        var screen = GD.Load<PackedScene>("res://scenes/SettingsScreen.tscn").Instantiate();
+        AddChild(screen);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var slider = screen.GetNode<HSlider>("CenterContainer/VBoxContainer/AnimationSpeedSlider");
+        var label = screen.GetNode<Label>("CenterContainer/VBoxContainer/AnimationSpeedLabel");
+
+        Check("settings_animation_speed_seeds_from_the_setting",
+            Mathf.IsEqualApprox((float)slider.Value, 1.5f),
+            $"the slider opened at {slider.Value} with the setting at 1.5 - a control that does not " +
+            "state the value it edits reads as the setting having been lost");
+
+        // Read back through the screen's own formatter rather than compared to
+        // "1.5x" written out here, which would be a second copy of the format
+        // and would pass while the label said something else entirely.
+        Check("settings_animation_speed_label_carries_the_readout",
+            label.Text == SettingsScreen.AnimationSpeedText(1.5f),
+            $"the label reads '{label.Text}', expected '{SettingsScreen.AnimationSpeedText(1.5f)}' - " +
+            "without the number this is an unlabelled 0.5-to-2.0 slider whose effect is not " +
+            "visible on this screen");
+
+        // The range comes from SettingsManager's constants rather than from the
+        // scene, because the getter clamps to them: a slider authored wider
+        // would offer values the setting silently refuses, which reads as a
+        // control that stops responding partway along its travel.
+        Check("settings_animation_speed_range_matches_the_clamp",
+            Mathf.IsEqualApprox((float)slider.MinValue, SettingsManager.MinAnimationSpeed)
+            && Mathf.IsEqualApprox((float)slider.MaxValue, SettingsManager.MaxAnimationSpeed),
+            $"the slider spans {slider.MinValue}-{slider.MaxValue}, the setting clamps to " +
+            $"{SettingsManager.MinAnimationSpeed}-{SettingsManager.MaxAnimationSpeed}");
+
+        // Derived from the screen's own children rather than from a list of the
+        // four names, so a fifth slider added later and left out of
+        // SettingsScreen's ApplyFocusableSliderStyle loop fails here instead of
+        // shipping as the one stock-Godot control in a styled column. The
+        // override is what that call installs on its first line, and the theme
+        // supplies none - so its absence is exactly "this slider was missed".
+        var unstyled = screen.GetNode("CenterContainer/VBoxContainer").GetChildren()
+            .OfType<HSlider>()
+            .Where(s => !s.HasThemeStyleboxOverride("slider"))
+            .Select(s => s.Name.ToString())
+            .ToList();
+        Check("every_settings_slider_shows_its_focus", unstyled.Count == 0,
+            $"{unstyled.Count} slider(s) carry no focus stylebox ({string.Join(", ", unstyled)}) - " +
+            "ChromeStyles.ApplyFocusableSliderStyle was not applied to them, so the keyboard has " +
+            "no visible position on a screen that is almost entirely sliders");
+
+        screen.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        settings.SetAnimationSpeed(original, scratch);
+        if (Godot.FileAccess.FileExists(scratch)) DirAccess.RemoveAbsolute(scratch);
+    }
+
     private async System.Threading.Tasks.Task TestKeywordTooltipOnANonInteractiveCard()
     {
         var tree = GetTree();

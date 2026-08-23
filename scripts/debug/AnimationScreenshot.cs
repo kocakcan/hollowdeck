@@ -100,9 +100,18 @@ public partial class AnimationScreenshot : Node
         // burst has already freed itself by the time the shot is taken. This
         // shot's job is to show the full-strength effect; the declined variant
         // is asserted rather than photographed.
+        // The animation speed is pinned for the same reason and against the same
+        // scratch path, and it is the sharper of the two: the loop below advances
+        // a burst by calling _Process once at exactly CombatFx.FrameSeconds, and
+        // Motion.Seconds divides the animator's cadence by the setting. Measured
+        // at 0.5x that call is half a frame long and advances nothing, so all four
+        // bursts photograph on frame 0 - a staircase sheet that renders as a row
+        // of identical discs, with nothing failing anywhere.
         bool reduceMotion = SettingsManager.Instance.ReduceMotion;
+        float animationSpeed = SettingsManager.Instance.AnimationSpeed;
         const string scratch = "user://settings_animshot.json";
         SettingsManager.Instance.SetReduceMotion(false, scratch);
+        SettingsManager.Instance.SetAnimationSpeed(1f, scratch);
 
         // Placed either side of the enemy column (roughly x 500-660) and in the
         // band between the enemy row and the top of the fan, so the bursts sit
@@ -139,6 +148,7 @@ public partial class AnimationScreenshot : Node
         await SnapshotTheBladesInFlight(combat);
 
         SettingsManager.Instance.SetReduceMotion(reduceMotion, scratch);
+        SettingsManager.Instance.SetAnimationSpeed(animationSpeed, scratch);
         if (Godot.FileAccess.FileExists(scratch)) DirAccess.RemoveAbsolute(scratch);
     }
 
