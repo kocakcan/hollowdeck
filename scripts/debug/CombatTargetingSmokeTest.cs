@@ -116,6 +116,9 @@ public partial class CombatTargetingSmokeTest : Node
         await TestAnOpenStatusPanelRebuildsWhenTheStackMoves();
         await TestClosingTheCursorGivesTheArrowKeysBack();
         await TestATallStackWrapsRatherThanRunningOffTheCanvas();
+        await TestAWrappedPanelStillHangsBelowItsAnchor();
+        await TestTheCursorSurvivesTheKeyThatOpenedItComingBackUp();
+        await TestASummonArrivingUnderAnOpenCursorKnowsAboutIt();
         TestTheBlockedBeatNeedsAnAbsorbedHit();
         await TestAnEnemyAttackNamesItselfAsTheAttacker();
         await TestABlockedEnemyAttackStillNamesTheEnemy();
@@ -906,10 +909,127 @@ public partial class CombatTargetingSmokeTest : Node
             $"got {panel?.BoxCount} box(es) of {roster} - wrapping must not drop any");
         Check("a_tall_stack_wraps_into_more_than_one_column", panel!.GetChildCount() > 1,
             $"all {roster} boxes are still in one column, which is taller than the canvas");
-        Check("and_the_whole_panel_fits_the_canvas",
-            panel.Size.Y <= GetViewport().GetVisibleRect().Size.Y,
-            $"panel is {panel.Size.Y}px tall against a " +
-            $"{GetViewport().GetVisibleRect().Size.Y}px viewport");
+        // Against the *margin*, not the raw viewport height. Comparing to the
+        // viewport is 16px looser than Balance's own budget, and - worse - it is
+        // satisfied at exactly the height that forces ClampY to pin the panel to
+        // the top of the screen, which is the failure rather than the fix.
+        float budget = GetViewport().GetVisibleRect().Size.Y - 16f;
+        Check("and_the_whole_panel_fits_inside_the_margin", panel.Size.Y <= budget,
+            $"panel is {panel.Size.Y}px tall against a {budget}px budget");
+
+        await EndFight(screen);
+    }
+
+    // Filling each column to the budget before opening the next is the obvious
+    // wrapping rule and the wrong one: it makes *every* panel that wraps at all
+    // a full-canvas-height panel, and ClampY then has nowhere to put it but the
+    // top of the screen - so BelowAnchor stops meaning below and paints over the
+    // relic grid, the status row it is explaining, and the potion belt. Which is
+    // precisely what the placement was added to avoid.
+    //
+    // Nine statuses rather than the whole roster, because this is the case a run
+    // actually reaches (AfterCombatReady alone leaves the player holding seven)
+    // and the one where an even split has room to keep its promise. The roster
+    // test above is about fitting the canvas at all; this one is about the
+    // anchor still deciding where the panel goes.
+    private async System.Threading.Tasks.Task TestAWrappedPanelStillHangsBelowItsAnchor()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        foreach (var status in System.Enum.GetValues<StatusType>().Take(9))
+        {
+            combat.Player.Statuses[status] = 2;
+        }
+
+        Invoke(screen, "Refresh");
+        Press(screen, "hd_statuses");
+        for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var panel = Tooltip();
+        var row = screen.GetNode<HBoxContainer>("TopLeftColumn/PlayerStatusRow");
+        Check("nine_statuses_still_wrap", panel!.GetChildCount() > 1,
+            "this fixture no longer exercises the wrap at all");
+        Check("a_wrapped_panel_is_still_below_its_anchor",
+            panel.GlobalPosition.Y >= row.GetGlobalRect().End.Y,
+            $"panel top is {panel.GlobalPosition.Y} against a row bottom of {row.GetGlobalRect().End.Y} - " +
+            "the panel is tall enough that the clamp pinned it to the top and the anchor stopped mattering");
+
+        await EndFight(screen);
+    }
+
+    // The cursor is a toggle, and a toggle has to survive the key coming back
+    // up. _UnhandledInput sees releases and mouse motion as well as presses -
+    // it relies on that itself for hd_inspect - and the cursor block's
+    // fall-through arm closes on anything it does not recognise, so the release
+    // of the very key that opened the cursor closed it again about 80ms later.
+    // So did any movement of the mouse.
+    //
+    // Every other check in this file drives Pressed:true only, which is exactly
+    // why all seven of them were green on it: they pin the handler, not the
+    // event stream a real player produces.
+    private async System.Threading.Tasks.Task TestTheCursorSurvivesTheKeyThatOpenedItComingBackUp()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("the_cursor_opened", Private<Combatant?>(screen, "_statusCursorTarget") is not null,
+            "nothing to test - the press did not open the cursor");
+
+        Release(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("letting_go_of_the_key_does_not_close_the_cursor",
+            Private<Combatant?>(screen, "_statusCursorTarget") is not null,
+            "the release of the key that opened the cursor closed it - this is a toggle, not a hold");
+
+        ((CombatScreen)screen)._UnhandledInput(new InputEventMouseMotion());
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("moving_the_mouse_does_not_close_the_cursor",
+            Private<Combatant?>(screen, "_statusCursorTarget") is not null,
+            "a mouse jiggle closed a keyboard mode");
+
+        // And the toggle still works, so the guard did not simply swallow it.
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("a_second_press_still_closes_it",
+            Private<Combatant?>(screen, "_statusCursorTarget") is null,
+            "the cursor can no longer be closed by its own key");
+
+        await EndFight(screen);
+    }
+
+    // A view built while the cursor is open starts life believing there is no
+    // cursor, so hovering it raised the second panel the precedence exists to
+    // prevent - and a summon arriving mid-enemy-turn is a supported case,
+    // because the cursor is deliberately usable through the enemy's turn.
+    private async System.Threading.Tasks.Task TestASummonArrivingUnderAnOpenCursorKnowsAboutIt()
+    {
+        var (screen, combat, _) = await StartFight("strike", enemies: 1);
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("one_panel_before_the_summon", CountTooltips() == 1, $"got {CountTooltips()}");
+
+        var before = EnemyView.Instances.ToList();
+        combat.SummonEnemy("slime", 1);
+        // Same driving as TestASummonBuildsAnEnemyViewMidFight: SummonEnemy does
+        // not raise CombatantsChanged, the resolution site that calls it does.
+        combat.TryEndTurn();
+        for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var summoned = EnemyView.Instances.FirstOrDefault(v => !before.Contains(v));
+        Check("the_summon_got_a_view", summoned is not null, "no new EnemyView to test against");
+
+        summoned!.EmitSignal(Control.SignalName.MouseEntered);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("hovering_a_summon_under_an_open_cursor_adds_no_second_panel",
+            CountTooltips() == 1,
+            $"panels went 1 -> {CountTooltips()} - the new view never learned the cursor was open");
 
         await EndFight(screen);
     }
@@ -919,6 +1039,12 @@ public partial class CombatTargetingSmokeTest : Node
     // drives this screen through.
     private static void Press(Node screen, string action) =>
         ((CombatScreen)screen)._UnhandledInput(new InputEventAction { Action = action, Pressed = true });
+
+    // The other half of a keypress, and the half that mattered: IsPressed() is
+    // false for this, exactly as it is for the real InputEventKey the engine
+    // delivers when the key comes back up.
+    private static void Release(Node screen, string action) =>
+        ((CombatScreen)screen)._UnhandledInput(new InputEventAction { Action = action, Pressed = false });
 
     private int CountTooltips() =>
         GetTree().CurrentScene.GetChildren().OfType<HoverTooltip>().Count();

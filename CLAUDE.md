@@ -160,10 +160,13 @@ navigated differently *on purpose*:
   `FocusModeEnum.None` — focus navigation would fight the arrow-key card cycling. Don't "fix" those
   by making them focusable.
 
-**Every explanation in combat is one widget, and what raises it is a *reason* rather than a
-command.** `HoverTooltip` serves a card's keywords, an enemy's telegraph and a combatant's statuses;
-stock Godot `TooltipText` is gone from all three, because it only ever fires from real OS mouse
-motion and was therefore the one surface a keyboard could not reach. Statuses had no selection of
+**Every explanation the keyboard can reach is one widget, and what raises it is a *reason* rather
+than a command.** `HoverTooltip` serves a card's keywords, an enemy's telegraph and a combatant's
+statuses; stock Godot `TooltipText` is gone from all three, because it only ever fires from real OS
+mouse motion. The **relic bar is the one surface still on it** (`CombatScreen.RefreshRelics`, and
+`ScreenChrome`'s block on every other screen), so relic prose is still mouse-only — the same parity
+break statuses had, on the one thing a player owns rather than holds. It is the next candidate here,
+and the reason this heading says "the keyboard can reach" rather than "in combat". Statuses had no selection of
 their own, so `hd_statuses` (Down, the pair to `hd_inspect` on Up) toggles a **status cursor** that
 steps Left/Right across every combatant carrying one. It is a `Combatant?` field on `CombatScreen`
 and deliberately *not* a `CombatState`: `CombatState` is the fight's machine and advances on combat

@@ -680,7 +680,17 @@ public partial class CombatScreen : Control
             return;
         }
 
-        if (_statusCursorTarget is not null && TryHandleStatusCursorAction(@event))
+        // IsPressed, and it is the whole feature. This method sees releases and
+        // mouse motion as well as presses - four branches down it relies on
+        // exactly that for hd_inspect - and TryHandleStatusCursorAction's
+        // fall-through arm closes the cursor on anything it does not recognise.
+        // Without this guard the *release* of the very key that opened the
+        // cursor closed it again ~80ms later, and so did any jiggle of the
+        // mouse: a toggle that could not survive being pressed. Every one of
+        // this branch's own suite checks was green on it, because they drive
+        // InputEventAction{Pressed = true} and never send a release.
+        if (_statusCursorTarget is not null && @event.IsPressed() &&
+            TryHandleStatusCursorAction(@event))
         {
             GetViewport().SetInputAsHandled();
             return;
@@ -832,12 +842,20 @@ public partial class CombatScreen : Control
     // is open on somebody else" is what suppresses a panel the mouse or the
     // target lock would otherwise keep up beside it, and no view can work that
     // out for itself. Cheap enough to say to all of them - MaxEnemies is 4.
+    //
+    // Over EnemyView.Instances rather than _enemyViews, because the two differ
+    // in exactly the cases that matter. A view is dropped from the dictionary
+    // the moment its enemy leaves but stays in the tree and hoverable for the
+    // length of its death or escape tween; and a summon's view is *added* to
+    // the dictionary by RefreshEnemies, which is not this method. Both are live
+    // panels this has to be able to reach.
     private void ApplyStatusCursor()
     {
         bool open = _statusCursorTarget is not null;
-        foreach (var (enemy, view) in _enemyViews)
+        foreach (var view in EnemyView.Instances)
         {
-            if (IsInstanceValid(view)) view.SetStatusCursor(ReferenceEquals(_statusCursorTarget, enemy), open);
+            if (!IsInstanceValid(view)) continue;
+            view.SetStatusCursor(ReferenceEquals(_statusCursorTarget, view.Combatant), open);
         }
 
         RefreshPlayerStatusTooltip();
@@ -849,8 +867,18 @@ public partial class CombatScreen : Control
     // stale panel over a corpse is the whole cost of missing one.
     private void RefreshStatusCursor()
     {
-        if (_statusCursorTarget is null) return;
-        if (!StatusCursorTargets().Contains(_statusCursorTarget)) CloseStatusCursor();
+        if (_statusCursorTarget is not null && !StatusCursorTargets().Contains(_statusCursorTarget))
+        {
+            CloseStatusCursor();
+            return;
+        }
+
+        // Re-broadcast even when nothing about the cursor moved. RefreshEnemies
+        // has just run, and a view it built - a summon arriving while the cursor
+        // is open, which is a supported combination, since the cursor is usable
+        // through the enemy turn - starts life believing no cursor exists.
+        // Hovering it then raised the second panel _cursorElsewhere is for.
+        ApplyStatusCursor();
     }
 
     // The keyboard half of card inspect. The mouse half is a dwell inside

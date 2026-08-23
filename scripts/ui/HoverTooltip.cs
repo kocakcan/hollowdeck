@@ -154,9 +154,10 @@ public partial class HoverTooltip : HBoxContainer
     public int BoxCount => _boxes.Count;
 
     // Wrap the stack into as many columns as the viewport's height needs, once
-    // the boxes have real heights. Greedy and in roster order, so a box never
-    // moves past one that was authored before it - the panel reads top to bottom
-    // then left to right, which is the order Keywords.All hands them over in.
+    // the boxes have real heights. Greedy within a column and in roster order,
+    // so a box never moves past one that was authored before it - the panel
+    // reads top to bottom then left to right, which is the order Keywords.All
+    // hands them over in.
     //
     // Recomputed every frame rather than latched after the first pass, and that
     // is not defensiveness. A box's height is a wrapped Label's height, which is
@@ -169,26 +170,7 @@ public partial class HoverTooltip : HBoxContainer
         if (_boxes.Count == 0 || _boxes.Any(box => box.Size.Y <= 0f)) return;
 
         float budget = GetViewportRect().Size.Y - (ViewportMargin * 2f);
-        var wanted = new List<int>(_boxes.Count);
-        int column = 0;
-        float used = 0f;
-        foreach (var box in _boxes)
-        {
-            // Never break onto an empty column: a single box taller than the
-            // whole budget still has to go somewhere, and starting a fresh one
-            // for it would leave an empty column behind every time.
-            float gap = used > 0f ? BoxSeparation : 0f;
-            if (used > 0f && used + gap + box.Size.Y > budget)
-            {
-                column++;
-                used = 0f;
-                gap = 0f;
-            }
-
-            wanted.Add(column);
-            used += gap + box.Size.Y;
-        }
-
+        var wanted = Assign(ShortestLimitFor(budget));
         if (AlreadyLaidOut(wanted)) return;
 
         while (GetChildCount() <= wanted[^1]) NewColumn();
@@ -216,6 +198,62 @@ public partial class HoverTooltip : HBoxContainer
         // edge it no longer reaches. Measured: without this the wrap runs, the
         // columns are right, and the panel still reports 1229px.
         ResetSize();
+    }
+
+    // The shortest column height that still fits the stack into the *fewest*
+    // columns the budget allows. Filling each column to the budget before
+    // opening the next is the obvious rule and the wrong one: it makes every
+    // panel that wraps at all a full-canvas-height panel, which is not merely
+    // ugly - ClampY then has nowhere to put it but the top of the screen, and
+    // the anchor stops participating in its own placement. Measured on the
+    // nine-status case: the greedy fill put seven boxes in the first column,
+    // pinned the panel to y=8 and painted BelowAnchor straight over the relic
+    // grid, the status row it was explaining and the potion belt - i.e. it did
+    // the exact thing this placement was added to avoid.
+    //
+    // Bisection rather than total/columns, because boxes are different heights
+    // and an average is not a feasible limit. Twenty steps over a range of a few
+    // hundred pixels lands well inside a pixel.
+    private float ShortestLimitFor(float budget)
+    {
+        int columns = Assign(budget)[^1] + 1;
+        float low = _boxes.Max(box => box.Size.Y);
+        float high = budget;
+        for (int step = 0; step < 20 && high - low > 0.5f; step++)
+        {
+            float mid = (low + high) / 2f;
+            if (Assign(mid)[^1] + 1 <= columns) high = mid;
+            else low = mid;
+        }
+
+        return high;
+    }
+
+    // Which column each box lands in, filling to `limit` before opening the
+    // next. Pure, so ShortestLimitFor can probe it without touching the tree.
+    private List<int> Assign(float limit)
+    {
+        var wanted = new List<int>(_boxes.Count);
+        int column = 0;
+        float used = 0f;
+        foreach (var box in _boxes)
+        {
+            float gap = used > 0f ? BoxSeparation : 0f;
+            // Never break onto an empty column: a single box taller than the
+            // whole limit still has to go somewhere, and starting a fresh one
+            // for it would leave an empty column behind every time.
+            if (used > 0f && used + gap + box.Size.Y > limit)
+            {
+                column++;
+                used = 0f;
+                gap = 0f;
+            }
+
+            wanted.Add(column);
+            used += gap + box.Size.Y;
+        }
+
+        return wanted;
     }
 
     private bool AlreadyLaidOut(List<int> wanted)

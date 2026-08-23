@@ -1018,12 +1018,35 @@ begin with, and widening it turned up a fifth violation in a third file nobody h
     24px), and `Control.Size` clamps *up* to the minimum and never back down, so a panel that split
     into two columns kept the height it had as one — `ResetSize()`, and it is not cosmetic, because
     the placement clamp positions off `Size`.
+
+    And the wrap has to be **even, not greedy**, which review caught and the first fix got wrong.
+    Filling each column to the budget before opening the next is the obvious rule, and it makes every
+    panel that wraps at all a full-canvas-height panel — at which point `ClampY` has nowhere to put it
+    but the top of the screen and the anchor stops participating in its own placement. Measured at
+    nine statuses: `BelowAnchor` painted over the relic grid, the status row it was explaining and the
+    potion belt, i.e. it did the exact thing that placement was added to avoid. The assertion that
+    missed it compared the panel against the *viewport*, which is 16px looser than the wrap's own
+    budget and is satisfied at precisely the height that forces the clamp.
   - **The staleness rule was already written and only half applied.** `EnemyView.Refresh` rebuilt an
     open panel when the *move* changed, because a drifted telegraph is this genre's canonical bad
     bug. A status stack is the same bug in the same panel — "Weak 2" over a creature holding Weak 1 —
     and now both halves rebuild, on the enemy and on the player. `StatusRow.SameStatuses` is the diff,
     in one place because the row and its panel disagreeing about what changed is the drift the file
     exists to prevent one level down.
+  - **The suite drove the handler and the player drives an event stream, which is the same gap one
+    level up.** Every check written for this branch sent `InputEventAction { Pressed = true }` and
+    nothing else — so all seven were green on a cursor that closed itself about 80ms after it opened,
+    because `_UnhandledInput` also receives *releases* and mouse motion, and the block's fall-through
+    arm closed on anything it did not recognise. The release of the very key that opened the cursor
+    took it down again, and so did any jiggle of the mouse. Found in review, by sending a release.
+    `@event.IsPressed()` is the guard, and the suite sends one now.
+  - **A view built after the cursor opened never learned it existed.** The precedence is broadcast to
+    every enemy view when the cursor moves, which is not the same set as every view that can raise a
+    panel: a summon arriving mid-enemy-turn is a supported combination (the cursor is deliberately
+    usable then), and the new view starts life believing no cursor is open — so hovering it raised
+    the second panel the precedence is entirely for. Re-broadcast on every `Refresh`, and over
+    `EnemyView.Instances` rather than `_enemyViews`, since a view mid-escape-tween has already left
+    the dictionary and is still hoverable.
   - **An assertion about the panel is not an assertion about the cursor.** The first version of
     "the cursor closes when its target runs out of statuses" checked that no panel was left, and
     passed with `RefreshStatusCursor` deleted outright — the rebuild in `RefreshPlayerInfo` already
