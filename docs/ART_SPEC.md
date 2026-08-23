@@ -713,11 +713,28 @@ Five things about it are load-bearing:
   or `1` there is nowhere to overshoot to — the value clamps, so the property simply arrives early and
   waits. Four sites animate a transform and an alpha together and each pairs `Land`/`Pop` with
   `Settle`/`Fade` for exactly this reason.
-- **`Motion.Seconds` is the one place a period becomes a number**, which is where ROADMAP Phase 11's
-  animation-speed setting multiplies. It is a function rather than a `Scale` field sitting at 1f,
-  because a field nothing writes is dead state no assertion can see. Note that the setting cannot be
-  `Engine.TimeScale` — `CombatScreen`'s hit-stop comment argued that out already, since the same dial
-  rescales `CombatManager`'s turn pacing.
+- **`Motion.Seconds` is the one place a period becomes a number**, and it is where the
+  animation-speed setting multiplies — `seconds / SettingsManager.AnimationSpeed`, so the setting is a
+  *speed* and 2x is half the seconds. The setting cannot be `Engine.TimeScale`; `CombatScreen`'s
+  hit-stop comment argued that out already, since the same dial rescales every in-flight tween along
+  with the animation.
+
+  **Three of the periods it now covers are not tweens at all**, which is what the setting cost: the
+  `_Process` frame steppers (`SpriteAnimator`'s per-clip cadence, which is also every `CombatFx`
+  burst since they arrive through `AttachOneShot`, and `GlowRing.FrameSeconds`) and the two raw
+  `SceneTreeTimer` beats (`CombatManager`'s enemy pacing, `CombatScreen`'s hit-stop). A
+  `SceneTreeTimer` is invisible to the tween scan below because it is not a tween call, so it has a
+  scan of its own.
+
+  **The clamp is on `SettingsManager`'s getter rather than only in its setter**, because `LoadFrom`
+  deserializes straight into the data object and never touches a setter — a hand-edited
+  `"AnimationSpeed": 0` is a division by zero here and freezes every animation in the game with
+  nothing thrown. A positive floor is what makes that arm unwritable rather than merely unwritten.
+
+  **A period that is already a fraction of another must not be scaled twice.**
+  `CombatFx.PlayTravelling` fits its tween to the frame run and hands it to `Motion.Jolt.Over`, which
+  scales once, while the frames scale independently by the same factor — so it needed no edit at all,
+  and adding one lands the blade at half its intended point in the run.
 
   **A bare delay goes through it too, and that is not tidiness.** `TweenInterval` takes a raw double,
   so a hold, a stagger or a lag would sit *inside* an animated sequence and not scale with it. At

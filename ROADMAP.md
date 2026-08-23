@@ -1057,19 +1057,60 @@ begin with, and widening it turned up a fifth violation in a third file nobody h
   `AudioManager.PlayMusicForState`, plus two stingers. No per-act music, no boss track. Because
   `AudioMusic` synthesises rather than loads, per-act and boss variants are parameter work, not an
   asset budget — the cheapest atmosphere available.
-- **An animation-speed setting.** `ReduceMotion` is binary and gates only decorative motion (screen
-  fade, reward flourishes, fog) plus the two photosensitive flash frames — the `hit` clip's and the
-  combat bursts', both through `SpriteAnimator.FlashOpeningClips`. The moment-to-moment card and
-  combat juice is ungated, which is exactly where a speed control starts to matter around the tenth
-  run.
+- ~~**An animation-speed setting.**~~ **Shipped**, as a 0.5x–2.0x slider in 0.25 steps, and the
+  forecast was right that `Motion.Seconds` was half the plumbing and right about every site it
+  named. `SettingsData.AnimationSpeed` at 1f, no `SaveVersion` bump (absent is 1x, which is what an
+  older settings file in fact played at), `Motion.Seconds` widened to `double` and dividing rather
+  than multiplying — the setting is a *speed*, so 2x is half the seconds — and the four uncovered
+  sites routed through it. `Engine.TimeScale` stayed rejected; `AudioManager` stayed outside, which
+  the `volume_db` exemption already enforced.
 
-  **Half the plumbing is now in.** `Motion.Seconds` is the single point every tween's duration passes
-  through, so the tween half of this is one multiply. What it does *not* cover is the three
-  `_Process`-driven frame steppers (`SpriteAnimator`'s per-clip cadence, `GlowRing.FrameSeconds`,
-  `CombatFx.FrameSeconds`) or `CombatManager`'s `PreActionDelaySec`/`PostActionDelaySec`, and
-  `Engine.TimeScale` is not the shortcut — `CombatScreen`'s hit-stop comment already rejected it,
-  because the same dial rescales turn pacing along with the animation. `AudioManager` is deliberately
-  outside the vocabulary and must stay outside this setting: a crossfade is not juice.
+  Five things the forecast did not contain, and the first two are the useful ones:
+
+  - **The clamp has to be on the getter, and only one of the two placements is a real defence.**
+    `LoadFrom` deserializes straight into `_data` and never touches a setter, so a hand-edited or
+    truncated `"AnimationSpeed": 0` is the one route a zero can arrive by — and a zero is a division
+    by zero in `Motion.Seconds` that freezes every animation in the game with nothing thrown.
+    Measured: moving the clamp to the setter alone leaves 22 suites green and resolves a 1.4s curve
+    to `∞`. `CardPool.WeightOf` clamping rather than trusting its caller, one save file over.
+  - **Several suites read the *developer's* `user://settings.json`, and the guard for that is
+    load-bearing rather than tidy — but not in the place this bullet would have guessed.** The
+    forecast for it named the combat-burst budget in `PixelSpecSmokeTest`, which turned out to
+    survive 0.5x by a single frame. What actually goes red is `glow_ring_visits_every_entry`, whose
+    `TickRing` helper steps by exactly `GlowRing.FrameSeconds` per tick and so advances half a frame
+    at 0.5x; and, at the *other* end, `TransitionSmokeTest.fade_reaches_full_black`, which samples
+    the fade's alpha once per process frame and at 2x finds the opaque plateau shorter than the gap
+    between two samples. Neither was forecast, both were found by running the full sweep at 0.5x and
+    2x rather than by reasoning about which suites looked timing-sensitive.
+    `AnimationSpeedGuard` is `HardCutGuard` one setting over, hoisted over the whole of
+    `PixelSpecSmokeTest._Ready` so a test added later inherits it. `AnimationScreenshot` is pinned
+    too — its sheet advances a burst by calling `_Process` once at `CombatFx.FrameSeconds`, which at
+    0.5x advances nothing and photographs four identical discs.
+    `CombatTargetingSmokeTest` needed nothing, measured: its 1.2s wall-clock budget clears a 0.35s
+    enemy beat at both ends of the range.
+  - **`CombatFx.PlayTravelling` needed no edit, and adding the obvious one is a bug.** It fits its
+    travel tween to the frame run and hands that to `Motion.Jolt.Over`, which scales once, while
+    `SpriteAnimator` scales the frames independently by the same factor — so the blade lands on the
+    drawn-edge frame at every speed for free. Wrapping `run` in `Motion.Seconds` as well double-scales
+    it and lands the blade on frame 2 instead of 3, which is the weapon-arrives-after-the-hit failure
+    that file's own comment describes. Asserted as the frame index at two speeds, because a ratio of
+    the two constants would have been a tautology.
+  - **A raw `SceneTreeTimer` is invisible to the tween scan**, since it is not a tween call at all —
+    so the two production holds (`CombatManager`'s enemy pacing, `CombatScreen`'s hit-stop) needed a
+    sweep of their own. `scripts/debug` is exempt: a suite's wall-clock budget is a budget, and
+    scaling it by the setting under test is backwards.
+  - **The row carries a numeric readout where the three volume rows do not**, and the reason is an
+    asymmetry worth knowing generally: a `Tween` bakes its duration when it is *created*, so changing
+    this setting retimes the frame steppers immediately and everything tween-driven only on its next
+    build. Partial feedback on an unlabelled 0.5-to-2.0 slider is worse than none. The suite reads
+    the label back through `SettingsScreen.AnimationSpeedText` rather than restating the format, and
+    checks the styled-slider set by sweeping the screen's own `HSlider` children rather than by
+    naming four — so a fifth slider left out of `ApplyFocusableSliderStyle` fails there instead of
+    shipping as the one stock-Godot control in a styled column.
+
+  Landing: all 23 suites green, and the encounter-cost, curve, band, boss, ramp, player-curve,
+  card-reward-odds, blessing, upgrade and ascension tables **byte-identical** against `main` — no
+  content number, no save version and nothing `BalanceModel` reads was touched.
 
 **Already done — do not rebuild:** keyword tooltips over cards and intents, draw/discard/exhaust pile
 inspection, and a damage preview that resolves live Strength and Weak *and* the aimed enemy's

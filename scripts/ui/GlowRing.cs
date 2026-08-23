@@ -169,8 +169,12 @@ public sealed partial class GlowRing : Node
         }
 
         _elapsed += delta;
-        if (_elapsed < FrameSeconds) return;
-        _elapsed -= FrameSeconds;
+        // Motion.Seconds, so the ring is inside the animation-speed setting -
+        // and into a local, because the setting can move between the compare
+        // and the subtract below.
+        double perFrame = Motion.Seconds(FrameSeconds);
+        if (_elapsed < perFrame) return;
+        _elapsed -= perFrame;
 
         _frame = (_frame + 1) % _cycle.Length;
         Apply();

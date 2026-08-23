@@ -1652,7 +1652,10 @@ public partial class CombatScreen : Control
             PlayHitVfx(popupParent, target, attacker, hpLost);
         }
 
-        if (bigHit) GetTree().CreateTimer(HitStopSeconds).Timeout += Fire;
+        // Motion.Seconds: the hold is a beat *inside* an animated sequence, so
+        // a hit-stop that stayed fixed while the burst it precedes sped up
+        // would invert the anticipation it exists to create.
+        if (bigHit) GetTree().CreateTimer((float)Motion.Seconds(HitStopSeconds)).Timeout += Fire;
         else Fire();
     }
 

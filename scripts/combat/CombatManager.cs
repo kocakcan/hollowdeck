@@ -7,6 +7,7 @@ using Hollowdeck.Data;
 using Hollowdeck.Effects;
 using Hollowdeck.Relics;
 using Hollowdeck.Run;
+using Hollowdeck.UI;
 
 namespace Hollowdeck.Combat;
 
@@ -473,9 +474,19 @@ public partial class CombatManager : Node
         BeginPlayerTurn();
     }
 
+    // Through Motion.Seconds like every tween, so the enemy beat scales with
+    // the animation-speed setting rather than staying fixed while the frames
+    // around it move - a 2x fight whose pacing did not follow would spend most
+    // of the enemy turn holding a finished pose.
+    //
+    // The Hollowdeck.UI reference from the combat model is deliberate and not
+    // the first: Motion is a leaf static, and scripts/effects/ApplyStatusEffect
+    // already reaches the same way. The alternative is a second funnel, which
+    // is the thing this whole item exists to avoid.
     private async Task Delay(float seconds)
     {
-        await ToSignal(GetTree().CreateTimer(seconds), Timer.SignalName.Timeout);
+        await ToSignal(
+            GetTree().CreateTimer((float)Motion.Seconds(seconds)), Timer.SignalName.Timeout);
     }
 
     // Poison deals direct HP loss (bypasses Block, per genre convention) at

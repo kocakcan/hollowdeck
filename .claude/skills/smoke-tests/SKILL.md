@@ -46,9 +46,9 @@ alarm working; update the assertion to the new path, never delete the check to g
 | `RunSaveSmokeTest` | in-run save/load round-trip, save v2/v3 tolerance | `RunSaveData`, `RunSaveManager`, `RunState` |
 | `MetaProgressionSmokeTest` | meta save, v1→v2 migration, unlock gating, `RunScore` | `MetaProgressionManager`, `RunScore`, the unlock track |
 | `LibrarySmokeTest` | `LibraryScreen` loads with the full card/relic/potion roster (not just what's unlocked), per-category tile counts matching `CardDatabase`/`RelicDatabase`/`PotionDatabase`, locked card/relic dimming reading `MetaProgressionManager` live (a threshold crossed after the screen last opened un-dims on the next open), potions never dimmed, and the three category panes switching | `LibraryScreen`, `MetaProgressionManager`, `CardView`, `ChromeStyles.LockedTint` |
-| `AudioSmokeTest` | stream construction, bus setup, volume round-trip, and a volume change leaving the window mode alone | `scripts/audio/`, `AudioManager`, `SettingsManager` |
+| `AudioSmokeTest` | stream construction, bus setup, volume round-trip, a volume change leaving the window mode alone, and the animation-speed dial round-tripping and clamping on the *getter* (a save file is the one route an out-of-range value arrives by) | `scripts/audio/`, `AudioManager`, `SettingsManager`, `SettingsData` |
 | `TransitionSmokeTest` | cross-screen fade: overlay geometry/layer, the Reduce Motion gate, covered-action firing once | `ScreenFade`, `RunManager.ChangeScreen` |
-| `PixelSpecSmokeTest` | asset grids, integer sprite scale, Nearest filter, the canvas letterboxing rather than expanding, font pair, palette ramp, icon- *and sprite*-to-definition coverage, every `IntentType`/`MapNodeType` resolving art of its own through `ArtAssets` (landing on the `unknown` fallback counts as uncovered), `artgen`'s ramp mirror | `docs/ART_SPEC.md`, `PixelSpec`, any sprite/tile/icon/font, `tools/artgen`, `project.godot` rendering *and* `[display]` |
+| `PixelSpecSmokeTest` | asset grids, integer sprite scale, Nearest filter, the canvas letterboxing rather than expanding, font pair, palette ramp, icon- *and sprite*-to-definition coverage, every `IntentType`/`MapNodeType` resolving art of its own through `ArtAssets` (landing on the `unknown` fallback counts as uncovered), `artgen`'s ramp mirror; the Motion vocabulary and the animation-speed funnel — that `Motion.Seconds` scales, that the frame steppers scale with it, that a travelling burst is not scaled *twice*, and that no raw `SceneTreeTimer` escapes it | `docs/ART_SPEC.md`, `PixelSpec`, any sprite/tile/icon/font, `tools/artgen`, `project.godot` rendering *and* `[display]` |
 | `KeyboardSmokeTest` | `hd_*` InputMap coverage and no duplicate keycodes, which control each screen focuses on load, that only `FocusMode` (never `Disabled`) excludes a control from the keyboard, the card picker's grid navigation (down a column, out to Cancel, back in), the reward list's two view swaps (claiming the focused row, and the card fan taking focus *into* the modal while the list leaves the focus chain behind it), combat's card/potion keys, potion aiming, Continue at combat end | `project.godot` `[input]`, `ScreenKeyboardNav`, `CardPicker`, any screen's focus wiring, `CombatScreen._UnhandledInput` |
 | `VictorySmokeTest` | the final act's boss win routing to `RunEndScreen` rather than another reward, and that screen reading VICTORY | `CombatScreen.OnContinuePressed`, `RunState.IsFinalAct`/`AdvanceAct`, `RunEndScreen` |
 | `BalanceSmokeTest` | the difficulty curve rising act over act, every elite and boss encounter costing what its node type promises (bands, plus no boss cheaper than the act's costliest elite, **and no normal reaching `BossCostLow`**), every escape move stealing more than the cheapest node it can flee, every enrage phase out-hitting its own normal phase, every `RunScore` threshold being reachable by some seed, the potion drop yield banded at both ends with a boss never rolling, upgrade amounts matching the documented formula | `enemies.json`, `acts.json`, `RunScore` thresholds, `CardUpgrade`, `MapGenerator` weights |
@@ -97,6 +97,21 @@ A suite that drives a button into `RunManager.ChangeScreen` also needs `HardCutG
 alongside `RunSaveGuard`: the Phase 5 fade defers `ChangeSceneToFile` into a tween callback, so
 without pinning Reduce Motion the suite behaves differently depending on the developer's
 `user://settings.json` — including whether the documented "Parent node is busy" error appears.
+
+**A suite that measures time needs `AnimationSpeedGuard.Protect()` for the same reason**, and it is
+the sharper of the two because the setting is continuous: `Motion.Seconds` divides every period in
+the game — tweens, the `_Process` frame steppers and the two raw `SceneTreeTimer` holds — by
+`SettingsManager.AnimationSpeed`, read from that same file. Anything that ticks `_Process` by hand
+against a frame budget, or waits on wall clock, is measuring against a cadence the developer can
+move. Two suites needed it and **neither was the one that looked most timing-sensitive**: at 0.5x
+`PixelSpecSmokeTest.glow_ring_visits_every_entry` goes red (its helper steps by exactly
+`GlowRing.FrameSeconds`, which is half a frame there) and at 2x
+`TransitionSmokeTest.fade_reaches_full_black` does (it samples alpha once per process frame and the
+opaque plateau falls between two samples). Both were found by running the full sweep at 0.5x and 2x,
+which is the check to run after touching anything that animates. `PixelSpecSmokeTest` takes the
+guard over the whole of `_Ready`; `TransitionSmokeTest` and `AnimationScreenshot` pin the value
+beside the Reduce Motion they already pin, because both restore the real file themselves and two
+restore mechanisms would fight.
 
 Tests that touch persistence write only to `user://*_test.json` scratch paths, never the real
 save. Any test that drives a screen far enough to change scenes hits `RunManager.ChangeScreen`,

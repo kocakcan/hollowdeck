@@ -100,7 +100,7 @@ Four autoloads, declared in `project.godot` in this order — `AudioManager` mus
 - **`RunManager`** — run state and scene transitions
 - **`AudioManager`** — procedural SFX/music, Music/SFX bus split
 - **`MetaProgressionManager`** — cross-run unlocks
-- **`SettingsManager`** — volumes, fullscreen, reduce-motion
+- **`SettingsManager`** — volumes, fullscreen, reduce-motion, animation speed
 
 `CombatManager` is an explicit state machine (`Start`, `PlayerTurn`, `AwaitingTarget`,
 `ResolvingCard`, `EnemyTurn`, `ResolvingEnemyIntent`, `CombatEnd`) rather than a set of boolean
