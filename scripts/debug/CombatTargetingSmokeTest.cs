@@ -109,6 +109,16 @@ public partial class CombatTargetingSmokeTest : Node
         await TestClickingAnEnemyResolvesAnAimedPotion();
         await TestHitTestSkipsCorpsesAndIgnoresUntargetedCards();
         await TestASummonBuildsAnEnemyViewMidFight();
+        await TestStatusPanelReplacedTheStockTooltip();
+        await TestStatusCursorWalksTheBoardAndCloses();
+        await TestTheCursorLeavesAPanelTheLockIsHolding();
+        await TestTheCursorClosesWhenItsTargetRunsOutOfStatuses();
+        await TestAnOpenStatusPanelRebuildsWhenTheStackMoves();
+        await TestClosingTheCursorGivesTheArrowKeysBack();
+        await TestATallStackWrapsRatherThanRunningOffTheCanvas();
+        await TestAWrappedPanelStillHangsBelowItsAnchor();
+        await TestTheCursorSurvivesTheKeyThatOpenedItComingBackUp();
+        await TestASummonArrivingUnderAnOpenCursorKnowsAboutIt();
         TestTheBlockedBeatNeedsAnAbsorbedHit();
         await TestAnEnemyAttackNamesItselfAsTheAttacker();
         await TestABlockedEnemyAttackStillNamesTheEnemy();
@@ -624,6 +634,423 @@ public partial class CombatTargetingSmokeTest : Node
 
         await EndFight(screen);
     }
+
+    // ------------------------------------------------- the status panel
+
+    // Statuses were the last surface in combat on stock Godot TooltipText,
+    // which HoverTooltip's own header rejects for exactly one reason: it only
+    // ever fires from real OS mouse motion, so the keyboard could not reach it
+    // at all. Asserted as the *absence* of the old channel as well as the
+    // presence of the new one - a row that set both would look green on every
+    // check anyone would naturally write about the panel.
+    private async System.Threading.Tasks.Task TestStatusPanelReplacedTheStockTooltip()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        combat.Player.Statuses[StatusType.Strength] = 1;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var row = screen.GetNode<HBoxContainer>("TopLeftColumn/PlayerStatusRow");
+        var leftovers = row.GetChildren().OfType<Control>()
+            .Where(c => c.TooltipText.Length > 0).ToList();
+        Check("no_status_icon_still_carries_a_stock_tooltip", leftovers.Count == 0,
+            $"{leftovers.Count} child(ren) of the status row still set TooltipText");
+
+        Check("the_status_row_is_the_hover_target_not_its_icons",
+            row.GetChildren().OfType<Control>().All(c => c.MouseFilter == Control.MouseFilterEnum.Ignore),
+            "a Stop child of the row would take hover from the anchor the panel tracks - and it is " +
+            "freed and rebuilt on every Refresh");
+
+        Check("no_panel_before_the_mouse_arrives", CountTooltips() == 0,
+            $"{CountTooltips()} panel(s) on screen before anything was hovered");
+
+        row.EmitSignal(Control.SignalName.MouseEntered);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("hovering_the_row_raises_one_panel", CountTooltips() == 1,
+            $"got {CountTooltips()} panel(s)");
+        Check("the_panel_carries_one_box_per_live_status",
+            Tooltip()!.BoxCount == 2,
+            $"got {Tooltip()!.BoxCount} box(es) for Weak 2 and Strength 1");
+
+        row.EmitSignal(Control.SignalName.MouseExited);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("unhovering_takes_it_down", CountTooltips() == 0,
+            $"{CountTooltips()} panel(s) left after the mouse left");
+
+        await EndFight(screen);
+    }
+
+    // The keyboard half, which is the whole point of the item: a status icon has
+    // no selection of its own, so the cursor is what a player without a mouse
+    // steps through the board with.
+    private async System.Threading.Tasks.Task TestStatusCursorWalksTheBoardAndCloses()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        combat.Enemies[0].Statuses[StatusType.Poison] = 3;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("the_cursor_opens_on_the_player", CountTooltips() == 1,
+            $"got {CountTooltips()} panel(s) - expected the player's");
+
+        Press(screen, "hd_nav_right");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("cycling_moves_the_panel_rather_than_adding_one", CountTooltips() == 1,
+            $"got {CountTooltips()} panel(s) after one step - two means the player's never came down");
+        Check("the_cursor_reached_the_enemy_carrying_a_status",
+            EnemyView.Instances.Any(v => Private<HoverTooltip?>(v, "_tooltip") is not null),
+            "the panel is not on an enemy - the cursor skipped the only one holding Poison");
+
+        // The second cultist carries nothing, so it is not a rung: one step more
+        // must wrap back to the player rather than land on an empty panel.
+        Press(screen, "hd_nav_right");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("the_cursor_skips_a_combatant_with_nothing_to_explain",
+            EnemyView.Instances.All(v => Private<HoverTooltip?>(v, "_tooltip") is null) &&
+            CountTooltips() == 1,
+            "expected the wrap back onto the player, not a rung on the clean cultist");
+
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("pressing_it_again_closes_the_cursor", CountTooltips() == 0,
+            $"{CountTooltips()} panel(s) left after the cursor closed");
+
+        await EndFight(screen);
+    }
+
+    // The reason EnemyView keeps three flags and one funnel rather than one
+    // show/hide pair. An enemy's panel can be raised by the mouse, by the target
+    // lock and by this cursor at once, and the cursor moving on must not take
+    // down a panel the lock is still holding. Measured: collapsing the three
+    // reasons to a single flag fails exactly this check and nothing else - it is
+    // the same bug ScreenSmokeTest.TestKeywordTooltipFollowsHoverAndFocus-
+    // Independently was written for, one node over.
+    private async System.Threading.Tasks.Task TestTheCursorLeavesAPanelTheLockIsHolding()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        combat.Enemies[0].Statuses[StatusType.Poison] = 3;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var locked = EnemyView.Instances.First(v => ReferenceEquals(v.Combatant, combat.Enemies[0]));
+        locked.SetTargetLocked(true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("the_lock_raises_the_panel", Private<HoverTooltip?>(locked, "_tooltip") is not null,
+            "target-locking an enemy no longer explains it");
+
+        // Onto that enemy, then off it while the cursor is still open somewhere
+        // else. Precedence: the cursor is the reading mode, so the panel goes
+        // down even though the lock still wants it - two panels place themselves
+        // into the same left margin and cover each other outright.
+        locked.SetStatusCursor(true, true);
+        locked.SetStatusCursor(false, true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("an_open_cursor_elsewhere_outranks_the_lock",
+            Private<HoverTooltip?>(locked, "_tooltip") is null,
+            "a locked enemy is still explaining itself beside the panel the cursor raised");
+
+        // And the lock's own reason survived all of it: closing the cursor hands
+        // the panel straight back, rather than the lock having been cleared on
+        // the way past.
+        locked.SetStatusCursor(false, false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("closing_the_cursor_gives_the_panel_back_to_the_lock",
+            Private<HoverTooltip?>(locked, "_tooltip") is not null,
+            "the cursor took the lock's reason with it when it left");
+
+        locked.SetTargetLocked(false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("the_last_reason_ending_does_take_it_down",
+            Private<HoverTooltip?>(locked, "_tooltip") is null,
+            "the panel outlived every reason it was up for");
+
+        await EndFight(screen);
+    }
+
+    // A cursor holds a combatant, and combatants stop having anything to say -
+    // a status decays, an enemy dies. A rung that has gone means the panel is
+    // describing a stack that is not there.
+    private async System.Threading.Tasks.Task TestTheCursorClosesWhenItsTargetRunsOutOfStatuses()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("the_cursor_is_open_on_the_player", CountTooltips() == 1, $"got {CountTooltips()}");
+
+        combat.Player.Statuses[StatusType.Weak] = 0;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        // The *cursor*, not the panel. Measured: asserting only that no panel is
+        // left passes with RefreshStatusCursor deleted outright, because the
+        // rebuild in RefreshPlayerInfo already finds nothing to draw and Show
+        // returns null for an empty box list. What survives is worse than a
+        // stale panel - a mode that is invisibly still on, holding the arrow
+        // keys away from the hand with nothing on screen to explain why.
+        Check("the_last_status_expiring_closes_the_cursor",
+            Private<Combatant?>(screen, "_statusCursorTarget") is null,
+            "the cursor is still open on a combatant carrying nothing");
+        Check("and_leaves_no_panel_behind", CountTooltips() == 0,
+            $"{CountTooltips()} panel(s) still up over a combatant carrying nothing");
+
+        // The consequence, stated as the thing a player would notice.
+        Press(screen, "hd_nav_right");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("the_arrow_keys_are_back_on_the_hand",
+            Private<CardInstance?>(screen, "_keyboardSelectedCard") is not null,
+            "the expired cursor is still eating the arrow keys");
+
+        await EndFight(screen);
+    }
+
+    // The same rule the intent telegraph has, on the other half of the panel: a
+    // readout that prints a number the board no longer holds is the canonical
+    // bad bug in this genre, and prose is the worst place to have it.
+    private async System.Threading.Tasks.Task TestAnOpenStatusPanelRebuildsWhenTheStackMoves()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("one_box_for_one_status", Tooltip()?.BoxCount == 1,
+            $"got {Tooltip()?.BoxCount} box(es)");
+
+        combat.Player.Statuses[StatusType.Vulnerable] = 1;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("a_new_status_reaches_the_open_panel", Tooltip()?.BoxCount == 2,
+            $"got {Tooltip()?.BoxCount} box(es) - the panel is standing on the old stacks");
+
+        await EndFight(screen);
+    }
+
+    // The cursor owns the arrow keys while it is open and gives them straight
+    // back when it is not. Without the release the hand is unreachable after one
+    // look at the board, which is a worse parity break than the one this closes.
+    private async System.Threading.Tasks.Task TestClosingTheCursorGivesTheArrowKeysBack()
+    {
+        var (screen, combat, handArea) = await StartFight("strike");
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Press(screen, "hd_nav_right");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var selectedBefore = Private<CardInstance?>(screen, "_keyboardSelectedCard");
+        Check("the_arrow_keys_cycle_the_hand_to_begin_with", selectedBefore is not null,
+            "no card selected - this fixture cannot tell whether the cursor gave the keys back");
+
+        Press(screen, "hd_statuses");
+        Press(screen, "hd_nav_right");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("the_open_cursor_takes_the_arrow_keys",
+            ReferenceEquals(Private<CardInstance?>(screen, "_keyboardSelectedCard"), selectedBefore),
+            "the hand cycled underneath an open status cursor");
+
+        Press(screen, "hd_statuses");
+        Press(screen, "hd_nav_right");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("closing_the_cursor_returns_them",
+            !ReferenceEquals(Private<CardInstance?>(screen, "_keyboardSelectedCard"), selectedBefore),
+            "the hand is still unreachable after the cursor closed");
+
+        await EndFight(screen);
+    }
+
+    // The panel grows one box per thing it explains and had no bound at all: a
+    // combatant carrying eight statuses produced a stack taller than the canvas,
+    // clamped as high as the viewport allows and then simply running off the
+    // bottom - the last boxes unreadable, on the readout whose whole job is
+    // being read. Found in the combatstatuses screenshot, which is why that
+    // fixture exists; nothing in the suite could see it, because every
+    // assertion anyone would write about a panel is about its boxes and all
+    // eight were present and correct.
+    private async System.Threading.Tasks.Task TestATallStackWrapsRatherThanRunningOffTheCanvas()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        // The whole roster, which is the honest worst case: every one of these is
+        // applicable to the player and nothing anywhere caps how many a
+        // combatant may hold at once. Driven off the enum rather than a hand-
+        // picked few, so a sixteenth status makes the case worse rather than
+        // leaving this fixture describing an old ceiling.
+        foreach (var status in System.Enum.GetValues<StatusType>()) combat.Player.Statuses[status] = 2;
+        int roster = System.Enum.GetValues<StatusType>().Length;
+
+        Invoke(screen, "Refresh");
+        Press(screen, "hd_statuses");
+        // Three frames: one for the panel's own layout pass to give the boxes
+        // real heights, one for Balance to read them, one for the columns it
+        // made to sort. Balance cannot run before the first of those, which is
+        // why it is in _Process rather than in Show.
+        for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var panel = Tooltip();
+        Check("every_status_still_reaches_the_panel", panel?.BoxCount == roster,
+            $"got {panel?.BoxCount} box(es) of {roster} - wrapping must not drop any");
+        Check("a_tall_stack_wraps_into_more_than_one_column", panel!.GetChildCount() > 1,
+            $"all {roster} boxes are still in one column, which is taller than the canvas");
+        // Against the *margin*, not the raw viewport height. Comparing to the
+        // viewport is 16px looser than Balance's own budget, and - worse - it is
+        // satisfied at exactly the height that forces ClampY to pin the panel to
+        // the top of the screen, which is the failure rather than the fix.
+        float budget = GetViewport().GetVisibleRect().Size.Y - 16f;
+        Check("and_the_whole_panel_fits_inside_the_margin", panel.Size.Y <= budget,
+            $"panel is {panel.Size.Y}px tall against a {budget}px budget");
+
+        await EndFight(screen);
+    }
+
+    // Filling each column to the budget before opening the next is the obvious
+    // wrapping rule and the wrong one: it makes *every* panel that wraps at all
+    // a full-canvas-height panel, and ClampY then has nowhere to put it but the
+    // top of the screen - so BelowAnchor stops meaning below and paints over the
+    // relic grid, the status row it is explaining, and the potion belt. Which is
+    // precisely what the placement was added to avoid.
+    //
+    // Nine statuses rather than the whole roster, because this is the case a run
+    // actually reaches (AfterCombatReady alone leaves the player holding seven)
+    // and the one where an even split has room to keep its promise. The roster
+    // test above is about fitting the canvas at all; this one is about the
+    // anchor still deciding where the panel goes.
+    private async System.Threading.Tasks.Task TestAWrappedPanelStillHangsBelowItsAnchor()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        foreach (var status in System.Enum.GetValues<StatusType>().Take(9))
+        {
+            combat.Player.Statuses[status] = 2;
+        }
+
+        Invoke(screen, "Refresh");
+        Press(screen, "hd_statuses");
+        for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var panel = Tooltip();
+        var row = screen.GetNode<HBoxContainer>("TopLeftColumn/PlayerStatusRow");
+        Check("nine_statuses_still_wrap", panel!.GetChildCount() > 1,
+            "this fixture no longer exercises the wrap at all");
+        Check("a_wrapped_panel_is_still_below_its_anchor",
+            panel.GlobalPosition.Y >= row.GetGlobalRect().End.Y,
+            $"panel top is {panel.GlobalPosition.Y} against a row bottom of {row.GetGlobalRect().End.Y} - " +
+            "the panel is tall enough that the clamp pinned it to the top and the anchor stopped mattering");
+
+        await EndFight(screen);
+    }
+
+    // The cursor is a toggle, and a toggle has to survive the key coming back
+    // up. _UnhandledInput sees releases and mouse motion as well as presses -
+    // it relies on that itself for hd_inspect - and the cursor block's
+    // fall-through arm closes on anything it does not recognise, so the release
+    // of the very key that opened the cursor closed it again about 80ms later.
+    // So did any movement of the mouse.
+    //
+    // Every other check in this file drives Pressed:true only, which is exactly
+    // why all seven of them were green on it: they pin the handler, not the
+    // event stream a real player produces.
+    private async System.Threading.Tasks.Task TestTheCursorSurvivesTheKeyThatOpenedItComingBackUp()
+    {
+        var (screen, combat, _) = await StartFight("strike");
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("the_cursor_opened", Private<Combatant?>(screen, "_statusCursorTarget") is not null,
+            "nothing to test - the press did not open the cursor");
+
+        Release(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("letting_go_of_the_key_does_not_close_the_cursor",
+            Private<Combatant?>(screen, "_statusCursorTarget") is not null,
+            "the release of the key that opened the cursor closed it - this is a toggle, not a hold");
+
+        ((CombatScreen)screen)._UnhandledInput(new InputEventMouseMotion());
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("moving_the_mouse_does_not_close_the_cursor",
+            Private<Combatant?>(screen, "_statusCursorTarget") is not null,
+            "a mouse jiggle closed a keyboard mode");
+
+        // And the toggle still works, so the guard did not simply swallow it.
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("a_second_press_still_closes_it",
+            Private<Combatant?>(screen, "_statusCursorTarget") is null,
+            "the cursor can no longer be closed by its own key");
+
+        await EndFight(screen);
+    }
+
+    // A view built while the cursor is open starts life believing there is no
+    // cursor, so hovering it raised the second panel the precedence exists to
+    // prevent - and a summon arriving mid-enemy-turn is a supported case,
+    // because the cursor is deliberately usable through the enemy's turn.
+    private async System.Threading.Tasks.Task TestASummonArrivingUnderAnOpenCursorKnowsAboutIt()
+    {
+        var (screen, combat, _) = await StartFight("strike", enemies: 1);
+        combat.Player.Statuses[StatusType.Weak] = 2;
+        Invoke(screen, "Refresh");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Press(screen, "hd_statuses");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("one_panel_before_the_summon", CountTooltips() == 1, $"got {CountTooltips()}");
+
+        var before = EnemyView.Instances.ToList();
+        combat.SummonEnemy("slime", 1);
+        // Same driving as TestASummonBuildsAnEnemyViewMidFight: SummonEnemy does
+        // not raise CombatantsChanged, the resolution site that calls it does.
+        combat.TryEndTurn();
+        for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var summoned = EnemyView.Instances.FirstOrDefault(v => !before.Contains(v));
+        Check("the_summon_got_a_view", summoned is not null, "no new EnemyView to test against");
+
+        summoned!.EmitSignal(Control.SignalName.MouseEntered);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check("hovering_a_summon_under_an_open_cursor_adds_no_second_panel",
+            CountTooltips() == 1,
+            $"panels went 1 -> {CountTooltips()} - the new view never learned the cursor was open");
+
+        await EndFight(screen);
+    }
+
+    // An InputEventAction matches IsActionPressed(name) without going near the
+    // OS keyboard, which headless has none of - the same route KeyboardSmokeTest
+    // drives this screen through.
+    private static void Press(Node screen, string action) =>
+        ((CombatScreen)screen)._UnhandledInput(new InputEventAction { Action = action, Pressed = true });
+
+    // The other half of a keypress, and the half that mattered: IsPressed() is
+    // false for this, exactly as it is for the real InputEventKey the engine
+    // delivers when the key comes back up.
+    private static void Release(Node screen, string action) =>
+        ((CombatScreen)screen)._UnhandledInput(new InputEventAction { Action = action, Pressed = false });
+
+    private int CountTooltips() =>
+        GetTree().CurrentScene.GetChildren().OfType<HoverTooltip>().Count();
+
+    private HoverTooltip? Tooltip() =>
+        GetTree().CurrentScene.GetChildren().OfType<HoverTooltip>().FirstOrDefault();
 
     private static CardView FirstCard(Control handArea) =>
         handArea.GetChildren().OfType<CardView>().First();

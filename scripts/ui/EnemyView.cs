@@ -43,7 +43,21 @@ public partial class EnemyView : Button
     private SpriteAnimator? _animator;
     private Tween? _intentPulseTween;
     private string? _lastMoveId;
-    private HoverTooltip? _intentTooltip;
+
+    // The one explanation panel this view has, and the three independent
+    // reasons it may be up. Separate flags plus one funnel, copied deliberately
+    // from CardView's _hovered/_focusShowing/_inspecting: the bug that shape
+    // exists to prevent is a panel two reasons are holding open being taken
+    // down when only one of them ends, which cost ScreenSmokeTest
+    // .TestKeywordTooltipFollowsHoverAndFocusIndependently to find on cards. The
+    // status cursor is what makes an enemy the third node it could happen to -
+    // cycling the cursor past a target-locked enemy must not close the panel the
+    // lock is still holding.
+    private HoverTooltip? _tooltip;
+    private bool _hovered;
+    private bool _locked;
+    private bool _cursorOnMe;
+    private bool _cursorElsewhere;
 
     public override void _Ready()
     {
@@ -97,9 +111,14 @@ public partial class EnemyView : Button
         _nameLabel.ThemeTypeVariation = "CombatDisplayLabel";
         _hpLabel.ThemeTypeVariation = "CombatDisplayLabel";
         ChromeStyles.ApplyHpBarStyle(_hpBar, _ghostHpBar);
+        // Ignore, so the whole view stays one hover region for the Button. The
+        // status icons inside used to take hover for their own stock tooltips;
+        // their explanations are in this view's own panel now, and a Stop child
+        // would only mean the panel blinking out as the cursor crossed the row.
+        _statusRow.MouseFilter = MouseFilterEnum.Ignore;
         Pressed += OnPressed;
-        MouseEntered += ShowIntentTooltip;
-        MouseExited += HideIntentTooltip;
+        MouseEntered += () => SetTooltipReason(ref _hovered, true);
+        MouseExited += () => SetTooltipReason(ref _hovered, false);
         Instances.Add(this);
         Refresh();
         StartIntentPulse();
@@ -205,43 +224,114 @@ public partial class EnemyView : Button
 
     public override void _ExitTree()
     {
-        HideIntentTooltip();
+        _hovered = _locked = _cursorOnMe = _cursorElsewhere = false;
+        HideTooltip();
         Instances.Remove(this);
     }
 
-    // What the enemy is about to do, in the same stacked panel a card explains
-    // its keywords in - the standard the reference genre sets, and the reason
-    // HoverTooltip was pulled out of CardView. Before this, the only thing
-    // explaining an intent was a 20x20 debuff badge with a stock Godot tooltip
-    // reading "Inflicts Weak"; the damage number and hit count on the row said
-    // what would land but never what kind of move it was.
+    // Everything this creature has to say about itself, in the same stacked
+    // panel a card explains its keywords in - the standard the reference genre
+    // sets, and the reason HoverTooltip was pulled out of CardView. Before this,
+    // the only thing explaining an intent was a 20x20 debuff badge with a stock
+    // Godot tooltip reading "Inflicts Weak"; the damage number and hit count on
+    // the row said what would land but never what kind of move it was.
     //
     // The first box is the move: its intent type as the title, and its own
-    // EffectSpecs rendered in the enemy's voice as the body. Every box after it
-    // is a keyword that sentence mentions, identical to a card's. So an enemy
-    // applying Frail and a card applying Frail explain it with the same words.
-    private void ShowIntentTooltip()
+    // EffectSpecs rendered in the enemy's voice as the body. Then every keyword
+    // that sentence mentions, identical to a card's. So an enemy applying Frail
+    // and a card applying Frail explain it with the same words.
+    //
+    // Then what it is *currently holding*. One panel rather than a second one on
+    // the status row: a creature is one subject, and two panels swapping as the
+    // cursor moved down it would be the player chasing a box rather than reading
+    // one. A keyword box is dropped when a status box already covers that word -
+    // the status box carries the same sentence with the live stack in its title,
+    // so "Weak" above "Weak 2" is the panel repeating itself.
+    private List<Keywords.Entry> TooltipBoxes()
     {
-        if (_intentTooltip is not null) return;
-        if (Combatant.CurrentMove is not { } move) return;
+        var statuses = StatusRow.Boxes(Combatant);
+        var held = Combatant.Statuses
+            .Where(pair => pair.Value > 0)
+            .Select(pair => pair.Key.ToString())
+            .ToHashSet();
 
-        var (title, color) = IntentLabel(move.Intent.Type);
-        string body = DescribeMove(move, Combatant, CombatManager.Instance?.Player);
+        var boxes = new List<Keywords.Entry>();
+        if (Combatant.CurrentMove is { } move)
+        {
+            var (title, color) = IntentLabel(move.Intent.Type);
+            string body = DescribeMove(move, Combatant, CombatManager.Instance?.Player);
+            boxes.Add(new(title, color, body));
+            boxes.AddRange(Keywords.Find(body).Where(entry => !held.Contains(entry.Keyword)));
+        }
 
-        var boxes = new List<Keywords.Entry> { new(title, color, body) };
-        boxes.AddRange(Keywords.Find(body));
-        // Beside, not above: this view is 220x300 with its intent row on the
-        // top edge, so the card placement's "above, flipping below when it
-        // doesn't fit" always flipped - and below a 300px-tall enemy is the
-        // hand. See HoverTooltip.Placement.
-        _intentTooltip = HoverTooltip.Show(this, boxes, HoverTooltip.Placement.BesideAnchor);
+        boxes.AddRange(statuses);
+        return boxes;
     }
 
-    private void HideIntentTooltip()
+    // The funnel, with the same stated precedence CardView's has: one reason
+    // outranks the rest rather than joining them.
+    //
+    // An open status cursor is a reading mode, and while it is open it is the
+    // only panel. Two are one too many here for a reason a screenshot shows and
+    // no assertion can: an enemy's panel is placed *outward*, so the leftmost
+    // creature's lands in the left margin - which is exactly where the player's
+    // own status panel hangs off the top-left column. They do not merely crowd
+    // each other, they cover each other completely. Same argument as
+    // CardInspectView suppressing the keyword panel it would otherwise paint
+    // over, one overlay along.
+    private void RefreshTooltip()
     {
-        if (_intentTooltip is null) return;
-        if (IsInstanceValid(_intentTooltip)) _intentTooltip.Dismiss();
-        _intentTooltip = null;
+        if (_cursorElsewhere) HideTooltip();
+        else if (_hovered || _locked || _cursorOnMe) ShowTooltip();
+        else HideTooltip();
+    }
+
+    private void SetTooltipReason(ref bool reason, bool on)
+    {
+        reason = on;
+        RefreshTooltip();
+    }
+
+    /// Where the status cursor is, told to every enemy rather than only to the
+    /// one it landed on - "the cursor is open somewhere else" is a fact this
+    /// view needs and cannot work out. Still a reason rather than a command: a
+    /// cursor that closes hands the panel back to the mouse or the target lock
+    /// if either is still holding one.
+    public void SetStatusCursor(bool onMe, bool cursorOpen)
+    {
+        _cursorOnMe = onMe;
+        _cursorElsewhere = cursorOpen && !onMe;
+        RefreshTooltip();
+    }
+
+    private void ShowTooltip()
+    {
+        if (_tooltip is not null) return;
+        // No early-return on a null CurrentMove any more: an enemy between moves
+        // still has statuses, and refusing the panel for want of a telegraph
+        // would drop the half this item exists to add. Show shows nothing for an
+        // empty list on its own, so "has anything to say" is one question asked
+        // in one place.
+        _tooltip = HoverTooltip.Show(this, TooltipBoxes(), HoverTooltip.Placement.BesideAnchor);
+    }
+
+    private void HideTooltip()
+    {
+        if (_tooltip is null) return;
+        if (IsInstanceValid(_tooltip)) _tooltip.Dismiss();
+        _tooltip = null;
+    }
+
+    // An open panel is describing state that just moved. Rebuild rather than
+    // leave it: a telegraph that has gone stale is the canonical bad bug in this
+    // genre, and it is worse in prose than on the row, because the prose is what
+    // the player believed. A status stack is the same bug in the same panel -
+    // "Weak 2" over a creature holding Weak 1 is a readout that lies.
+    private void RebuildTooltip()
+    {
+        if (_tooltip is null) return;
+        HideTooltip();
+        ShowTooltip();
     }
 
     // Static, and taking source/target the way FormatIntent already does, so
@@ -313,12 +403,11 @@ public partial class EnemyView : Button
             AddThemeStyleboxOverride("normal", new StyleBoxEmpty());
         }
 
-        // Keyboard target-cycling gets the intent tooltip too. This view opts
-        // out of Godot's focus navigation (see _Ready), so the lock *is* its
+        // Keyboard target-cycling gets the panel too. This view opts out of
+        // Godot's focus navigation (see _Ready), so the lock *is* its
         // keyboard-selected state - the same reason CombatScreen drives the
         // hand's hover visual from SetHighlighted rather than from focus.
-        if (locked) ShowIntentTooltip();
-        else HideIntentTooltip();
+        SetTooltipReason(ref _locked, locked);
     }
 
     // For CombatTargetingSmokeTest: the lock state is now a question of which
@@ -370,19 +459,8 @@ public partial class EnemyView : Button
         // _Ready before StartIntentPulse has even run yet) - only an actual
         // change between refreshes should pop, not the enemy's initial reveal.
         string? currentMoveId = Combatant.CurrentMove?.MoveId;
-        if (_lastMoveId is not null && currentMoveId != _lastMoveId && _intentIcon.Visible)
-        {
-            PlayIntentChangeFlash();
-            // An open tooltip is describing the move that just changed. Rebuild
-            // rather than leave it: an intent telegraph that has gone stale is
-            // the canonical bad bug in this genre, and it is worse in prose
-            // than on the row, because the prose is what the player believed.
-            if (_intentTooltip is not null)
-            {
-                HideIntentTooltip();
-                ShowIntentTooltip();
-            }
-        }
+        bool movePicked = _lastMoveId is not null && currentMoveId != _lastMoveId;
+        if (movePicked && _intentIcon.Visible) PlayIntentChangeFlash();
         _lastMoveId = currentMoveId;
 
         // Attack moves that also debuff the player (Acid Slime's corrode,
@@ -404,8 +482,13 @@ public partial class EnemyView : Button
         _debuffIcon.Visible = _debuffIcon.Texture is not null;
         _debuffIcon.MouseFilter = MouseFilterEnum.Ignore;
 
+        bool statusesMoved = !StatusRow.SameStatuses(_lastStatuses, Combatant.Statuses);
         StatusRow.Populate(_statusRow, Combatant, 16, _lastStatuses);
         _lastStatuses = new Dictionary<StatusType, int>(Combatant.Statuses);
+
+        // Both halves of the panel are derived state, so both can go stale under
+        // an open one. See RebuildTooltip.
+        if (movePicked || statusesMoved) RebuildTooltip();
     }
 
     // DisplayAmount is the move's hand-authored base amount (matches its

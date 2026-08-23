@@ -160,6 +160,21 @@ navigated differently *on purpose*:
   `FocusModeEnum.None` — focus navigation would fight the arrow-key card cycling. Don't "fix" those
   by making them focusable.
 
+**Every explanation the keyboard can reach is one widget, and what raises it is a *reason* rather
+than a command.** `HoverTooltip` serves a card's keywords, an enemy's telegraph and a combatant's
+statuses; stock Godot `TooltipText` is gone from all three, because it only ever fires from real OS
+mouse motion. The **relic bar is the one surface still on it** (`CombatScreen.RefreshRelics`, and
+`ScreenChrome`'s block on every other screen), so relic prose is still mouse-only — the same parity
+break statuses had, on the one thing a player owns rather than holds. It is the next candidate here,
+and the reason this heading says "the keyboard can reach" rather than "in combat". Statuses had no selection of
+their own, so `hd_statuses` (Down, the pair to `hd_inspect` on Up) toggles a **status cursor** that
+steps Left/Right across every combatant carrying one. It is a `Combatant?` field on `CombatScreen`
+and deliberately *not* a `CombatState`: `CombatState` is the fight's machine and advances on combat
+events, so a reading mode in it could not be open during an enemy turn, which is exactly when it is
+wanted. A panel can be wanted by several reasons at once (hover, target lock, cursor), so each node
+keeps its flags and one funnel with a stated precedence — cursor outranks the rest — copied from
+`CardView.RefreshKeywordTooltip`. One reason ending must not close a panel another is holding.
+
 `ScreenKeyboardNav.KeyHint(action)` reads a binding back out of the `InputMap` for on-screen hints,
 so a badge or tooltip can't drift from the key that actually fires.
 
@@ -232,14 +247,6 @@ work, of which **card inspect has shipped** — hold to peek at a card at 2x, on
 held `hd_inspect`, which is what let `CardView`'s 1.15x hover bump be replaced rather than deleted
 and emptied `PixelSpecSmokeTest`'s transform-scan exception list. Don't treat this section as a to-do
 list.
-
-One open item is worth knowing *before* you touch the code it sits in, rather than when the roadmap
-is next read:
-
-- **Status tooltips are mouse-only**, a live parity break against this file's own "fully playable
-  without a mouse". `StatusRow` sets stock Godot `TooltipText`, while `CardView` and `EnemyView`
-  already route through the keyboard-aware `scripts/ui/HoverTooltip.cs`. Route `StatusRow` through
-  the same widget rather than adding a second tooltip path.
 
 **Non-16:9 windows are no longer a live bug, and the fix is a constraint rather than a repair.**
 `window/stretch/aspect` is **`keep`** (ART_SPEC §4, pinned by
@@ -383,6 +390,14 @@ top-left corner no longer maps to canvas `(0, 0)` (see the mouse note in the `sm
 - `scripts/ui/SpriteAnimator.cs` — the one frame-swap driver, for creature clips and effect bursts
   alike. `Attach` resolves frames from a sprite id and needs an `idle`; `AttachOneShot` takes frames
   outright and holds the last one, which is what a burst needs and what frees it
+- `scripts/ui/HoverTooltip.cs` — the one explanation panel, and the only tooltip vocabulary in
+  combat. Its root is an `HBoxContainer` of stacked columns rather than one column: the panel grows
+  one box per thing it explains and had no bound at all, so a combatant holding eight statuses
+  produced a stack taller than the canvas that was clamped as high as it goes and then ran off the
+  bottom. `Balance` wraps it, from `_Process` and re-run every frame, because a box's height is a
+  wrapped `Label`'s height and is not final on the frame it is built — an early single pass split
+  fifteen boxes off 40px estimates and fixed nothing. It also has to `ResetSize()`, since
+  `Control.Size` clamps up to the minimum and never back down
 - `scripts/ui/Motion.cs` — the eight named easing curves (`Jolt`/`Flash`/`Snap`/`Pop`/`Settle`/
   `Land`/`Fade`/`Drift`) and the only two builders any tween uses, `TweenTo` and `TweenPingPong`.
   A curve is a duration *and* a transition *and* an ease held together, because they are one

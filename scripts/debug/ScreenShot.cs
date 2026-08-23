@@ -147,9 +147,25 @@ public partial class ScreenShot : Node
         // its enemies attack: a multi-hit count, a non-Strength buff, a Debuff
         // intent, and a sleeper's Dormant row - the one intent that is not
         // aimed at the player, and the one whose icon has to stay separable
-        // from the buff arrow it sits two columns away from.
+        // from the buff arrow it sits two columns away from. Its locked enemy
+        // also carries a status, which is what makes this the shot of the hover
+        // panel's combined form: move, keywords, then what the creature holds.
         ["combatintents"] = new("res://scenes/CombatScreen.tscn", SeedIntentCombat, ShowNewIntents),
         ["combatsummon"] = new("res://scenes/CombatScreen.tscn", SeedSummonCombat, ShowFullRoster),
+        // Both status panels at once, which is this screen's worst case for
+        // them and the only thing that says whether the placement works. The
+        // player's is the one anchor in the game that needed HoverTooltip
+        // .BelowAnchor: it hangs off the bottom of the top-left column, so an
+        // AboveAnchor panel would paint over the gold chip and the relic grid
+        // the player may be reading it beside. Five statuses is the tallest
+        // stack a run realistically reaches, and the question a shot answers is
+        // whether that stack still clears the hand.
+        //
+        // The enemy's is the *combined* panel - telegraph, its keywords, then
+        // what the creature is holding - which is the other half of this change
+        // and cannot be told apart from the old intent-only panel by any
+        // assertion about its box count.
+        ["combatstatuses"] = new("res://scenes/CombatScreen.tscn", SeedCombat, ShowStatusPanels),
         // Card inspect, held open. The peek is what replaced the hover bump's
         // 1.15x scale, so this is the shot that says whether the replacement
         // reads - and it is the only combat fixture where anything covers the
@@ -562,7 +578,15 @@ public partial class ScreenShot : Node
         // is for. That clamp is worth fixing on its own (it is reachable in a
         // real four-enemy fight, which a summon already produces); pinning the
         // fixture to a column with room beside it is not the fix for it.
-        EnemyView.Instances.FirstOrDefault()?.SetTargetLocked(true);
+        // And it carries a status, so the panel shows its *combined* form -
+        // telegraph, the keywords that sentence uses, then what the creature is
+        // actually holding. Statuses used to be a stock Godot TooltipText on the
+        // icons, i.e. a second panel in a second medium; folding them in is what
+        // this shot has to be able to show, and an enemy with none cannot.
+        var locked = EnemyView.Instances.FirstOrDefault();
+        locked?.Combatant.AddStatus(StatusType.Poison, 5);
+        locked?.Refresh();
+        locked?.SetTargetLocked(true);
     }
 
     // The roster at CombatManager.MaxEnemies, which is the widest the enemy row
@@ -835,6 +859,31 @@ public partial class ScreenShot : Node
         // is the same call CombatScreen's arrow keys make.
         var cards = screen.GetNode<Control>("HandArea").GetChildren().OfType<CardView>().ToList();
         if (cards.Count > 0) cards[cards.Count / 2].SetHighlighted(true);
+    }
+
+    // The player's status panel, open on the real status cursor. AfterCombatReady
+    // already leaves the player holding seven statuses, so this is the existing
+    // worst case plus the two debuffs it has no reason to carry - which is what
+    // puts both title colours in one shot (StatusRow.IsDebuff picks them) and
+    // makes the stack tall enough to be the case HoverTooltip.Balance wraps.
+    //
+    // Raised through hd_statuses into _UnhandledInput rather than by reaching
+    // for the private show method, for the reason ShowNewIntents gives one
+    // fixture up: the path a player takes is the path worth shooting. It covers
+    // the left of the board on purpose - a reading mode the player toggled, the
+    // same trade combatinspect makes with the whole middle.
+    private static void ShowStatusPanels(Node screen)
+    {
+        var combat = CombatManager.Instance;
+        if (combat is null) return;
+
+        AfterCombatReady(screen);
+        combat.Player.AddStatus(StatusType.Weak, 2);
+        combat.Player.AddStatus(StatusType.Vulnerable, 1);
+        ((CombatScreen)screen).CallDeferred("Refresh");
+
+        ((CombatScreen)screen)._UnhandledInput(
+            new InputEventAction { Action = "hd_statuses", Pressed = true });
     }
 
     private static void SeedShopRemoval()

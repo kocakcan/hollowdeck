@@ -92,6 +92,33 @@ public partial class CombatScreen : Control
     private HBoxContainer _energyRow = null!;
     private Label _energyLabel = null!;
     private HBoxContainer _playerStatusRow = null!;
+
+    // The player's own half of the status panel, and the two reasons it may be
+    // up. Same flags-plus-funnel shape as EnemyView and CardView, one reason
+    // shorter: the player is never target-locked. The cursor's reason is not a
+    // field here because it is already one - _statusCursorTarget is the player.
+    private HoverTooltip? _playerStatusTooltip;
+    private bool _playerStatusHovered;
+
+    // The status cursor: the keyboard's way onto a surface that has no
+    // selection of its own. Cards are arrow-cycled and enemies are target-
+    // locked, but a status icon was reachable only by resting a mouse on it -
+    // which is what made StatusRow's stock TooltipText a parity break rather
+    // than a style one.
+    //
+    // Null is the cursor being closed, and that is the whole mode: one field, so
+    // there is no bool that can disagree with an index, and it holds the
+    // combatant rather than a position because the list underneath it changes
+    // (an enemy dies, a status expires) while the cursor is open.
+    //
+    // Deliberately *not* a CombatState, despite being a sub-state (risk 4).
+    // CombatState is the fight's machine - TryPlayCard, TryEndTurn and the enemy
+    // loop all gate on it and it advances on combat events - so a reading mode
+    // put in there would have to be saved and restored around every enemy turn,
+    // and could not be open during one. Which is exactly when a player wants to
+    // read the board. It sits beside _armedCard and _keyboardTargetEnemy, which
+    // are the same shape for the same reason.
+    private Combatant? _statusCursorTarget;
     private Label _targetHintLabel = null!;
     private Button _endTurnButton = null!;
     private Control _combatEndPanel = null!;
@@ -229,6 +256,11 @@ public partial class CombatScreen : Control
         _energyRow = GetNode<HBoxContainer>("EnergyRow");
         _energyLabel = GetNode<Label>("EnergyLabel");
         _playerStatusRow = GetNode<HBoxContainer>("TopLeftColumn/PlayerStatusRow");
+        // The row is the hover target, not the icons inside it: StatusRow clears
+        // and rebuilds every icon on every Refresh, so an icon anchor would be
+        // freed under the cursor mid-hover. The row outlives all of them.
+        _playerStatusRow.MouseEntered += () => SetPlayerStatusHovered(true);
+        _playerStatusRow.MouseExited += () => SetPlayerStatusHovered(false);
         _targetHintLabel = GetNode<Label>("TargetHintLabel");
         _turnBannerLabel = GetNode<Label>("TurnBannerPanel/TurnBannerLabel");
         _turnBannerPanel = GetNode<PanelContainer>("TurnBannerPanel");
@@ -442,6 +474,10 @@ public partial class CombatScreen : Control
     // one card mid-turn" without CombatManager needing a new event.
     private void OnCombatStateChanged(CombatState next)
     {
+        // The fight is scored and the outcome panel is coming up over the board
+        // the cursor is reading.
+        if (next == CombatState.CombatEnd) CloseStatusCursor();
+
         bool enteringPlayerTurn = next == CombatState.PlayerTurn &&
             _lastKnownState is CombatState.Start or CombatState.ResolvingEnemyIntent;
         bool enteringEnemyTurn = next == CombatState.EnemyTurn && _lastKnownState == CombatState.PlayerTurn;
@@ -631,6 +667,35 @@ public partial class CombatScreen : Control
     // keycode switch never did.
     public override void _UnhandledInput(InputEvent @event)
     {
+        // The status cursor is answered first, above hd_cancel (which it has to
+        // be able to eat) and above the CombatEnd return below (which would
+        // otherwise swallow the toggle). It captures exactly three actions and
+        // lets every other one through *after* closing itself, so pressing 3
+        // while the cursor is open selects card 3 rather than being eaten by a
+        // mode the player has to leave first.
+        if (@event.IsActionPressed("hd_statuses"))
+        {
+            ToggleStatusCursor();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
+        // IsPressed, and it is the whole feature. This method sees releases and
+        // mouse motion as well as presses - four branches down it relies on
+        // exactly that for hd_inspect - and TryHandleStatusCursorAction's
+        // fall-through arm closes the cursor on anything it does not recognise.
+        // Without this guard the *release* of the very key that opened the
+        // cursor closed it again ~80ms later, and so did any jiggle of the
+        // mouse: a toggle that could not survive being pressed. Every one of
+        // this branch's own suite checks was green on it, because they drive
+        // InputEventAction{Pressed = true} and never send a release.
+        if (_statusCursorTarget is not null && @event.IsPressed() &&
+            TryHandleStatusCursorAction(@event))
+        {
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
         // hd_cancel carries right-click as well as Escape, so the two paths
         // that used to be separate branches are one action now.
         if (@event.IsActionPressed("hd_cancel"))
@@ -685,6 +750,135 @@ public partial class CombatScreen : Control
         else if (!TryHandleSlotAction(@event)) return;
 
         GetViewport().SetInputAsHandled();
+    }
+
+    // Who the cursor can land on: the player first, then the enemies in row
+    // order, filtered to those actually carrying something. A combatant with no
+    // statuses has nothing to explain, so cycling onto it would be a rung of the
+    // ladder that shows an empty panel - and HoverTooltip.Show returns null for
+    // an empty box list, so it would read as the key having failed.
+    private List<Combatant> StatusCursorTargets() =>
+        new Combatant[] { _combat.Player }
+            .Concat(_combat.Enemies)
+            .Where(c => StatusRow.Boxes(c).Count > 0)
+            .ToList();
+
+    private void ToggleStatusCursor()
+    {
+        if (_statusCursorTarget is not null)
+        {
+            CloseStatusCursor();
+            return;
+        }
+
+        // Nothing to read once the fight is scored, and the panel would sit over
+        // the victory card. The rest of the fight is fair game on purpose,
+        // enemy turn included: watching an intent resolve is exactly when the
+        // stacks it is resolving against are worth reading.
+        if (_combat.State == CombatState.CombatEnd) return;
+
+        var targets = StatusCursorTargets();
+        if (targets.Count == 0) return;
+        SetStatusCursorTarget(targets[0]);
+    }
+
+    private void CloseStatusCursor() => SetStatusCursorTarget(null);
+
+    // The three actions the open cursor owns. Anything else closes it and
+    // returns false, so the press falls through and still means what it always
+    // meant - pressing 3 with the cursor up selects card 3 rather than being
+    // eaten by a mode the player has to leave first.
+    private bool TryHandleStatusCursorAction(InputEvent @event)
+    {
+        if (@event.IsActionPressed("hd_cancel"))
+        {
+            CloseStatusCursor();
+            return true;
+        }
+
+        if (@event.IsActionPressed("hd_nav_left"))
+        {
+            MoveStatusCursor(-1);
+            return true;
+        }
+
+        if (@event.IsActionPressed("hd_nav_right"))
+        {
+            MoveStatusCursor(1);
+            return true;
+        }
+
+        CloseStatusCursor();
+        return false;
+    }
+
+    private void MoveStatusCursor(int direction)
+    {
+        var targets = StatusCursorTargets();
+        if (targets.Count == 0)
+        {
+            CloseStatusCursor();
+            return;
+        }
+
+        int current = _statusCursorTarget is null ? -1 : targets.IndexOf(_statusCursorTarget);
+        int next = current < 0 ? 0 : Mathf.PosMod(current + direction, targets.Count);
+        SetStatusCursorTarget(targets[next]);
+    }
+
+    // The single place _statusCursorTarget changes, the way SetKeyboardTarget is
+    // for the target lock. Both ends are set as *reasons* rather than as show
+    // and hide calls: an enemy the cursor leaves may still be target-locked or
+    // still under the mouse, and the funnel on that view is what knows.
+    private void SetStatusCursorTarget(Combatant? target)
+    {
+        if (ReferenceEquals(_statusCursorTarget, target)) return;
+
+        _statusCursorTarget = target;
+        ApplyStatusCursor();
+    }
+
+    // Told to every view, not only to the one the cursor landed on: "the cursor
+    // is open on somebody else" is what suppresses a panel the mouse or the
+    // target lock would otherwise keep up beside it, and no view can work that
+    // out for itself. Cheap enough to say to all of them - MaxEnemies is 4.
+    //
+    // Over EnemyView.Instances rather than _enemyViews, because the two differ
+    // in exactly the cases that matter. A view is dropped from the dictionary
+    // the moment its enemy leaves but stays in the tree and hoverable for the
+    // length of its death or escape tween; and a summon's view is *added* to
+    // the dictionary by RefreshEnemies, which is not this method. Both are live
+    // panels this has to be able to reach.
+    private void ApplyStatusCursor()
+    {
+        bool open = _statusCursorTarget is not null;
+        foreach (var view in EnemyView.Instances)
+        {
+            if (!IsInstanceValid(view)) continue;
+            view.SetStatusCursor(ReferenceEquals(_statusCursorTarget, view.Combatant), open);
+        }
+
+        RefreshPlayerStatusTooltip();
+    }
+
+    // The cursor points at a combatant, and combatants leave: an enemy dies or
+    // flees, a status decays to nothing. Re-checked on every Refresh rather than
+    // guarded at each of those sites, because there are several of them and one
+    // stale panel over a corpse is the whole cost of missing one.
+    private void RefreshStatusCursor()
+    {
+        if (_statusCursorTarget is not null && !StatusCursorTargets().Contains(_statusCursorTarget))
+        {
+            CloseStatusCursor();
+            return;
+        }
+
+        // Re-broadcast even when nothing about the cursor moved. RefreshEnemies
+        // has just run, and a view it built - a summon arriving while the cursor
+        // is open, which is a supported combination, since the cursor is usable
+        // through the enemy turn - starts life believing no cursor exists.
+        // Hovering it then raised the second panel _cursorElsewhere is for.
+        ApplyStatusCursor();
     }
 
     // The keyboard half of card inspect. The mouse half is a dwell inside
@@ -923,6 +1117,9 @@ public partial class CombatScreen : Control
         RefreshEnemies();
         RefreshPotions();
         RefreshStateUi();
+        // Last, after RefreshEnemies has freed the views of anything that left:
+        // the cursor is checked against the board it is actually pointing at.
+        RefreshStatusCursor();
     }
 
     private void RefreshPlayerInfo()
@@ -940,8 +1137,61 @@ public partial class CombatScreen : Control
         // The "Draw N · Discard N · Exhaust N" label that used to live here is
         // gone: PileCounterBar's cells now carry those three numbers, and
         // printing them twice was the same double-encoding the energy pips had.
+        bool statusesMoved = !StatusRow.SameStatuses(_lastPlayerStatuses, player.Statuses);
         StatusRow.Populate(_playerStatusRow, player, 20, _lastPlayerStatuses);
         _lastPlayerStatuses = new Dictionary<StatusType, int>(player.Statuses);
+
+        // An open panel prints the stacks it was built from. Rebuild it rather
+        // than let it stand: a picture of a status that prints a different
+        // number from the status it is a picture of is the drifted-readout bug
+        // this project refuses in the enemy telegraph, on the row the player
+        // reads most.
+        if (statusesMoved && _playerStatusTooltip is not null) RebuildPlayerStatusTooltip();
+    }
+
+    private void SetPlayerStatusHovered(bool on)
+    {
+        _playerStatusHovered = on;
+        RefreshPlayerStatusTooltip();
+    }
+
+    // The funnel, matching EnemyView.RefreshTooltip and CardView
+    // .RefreshKeywordTooltip: every reason goes through one place, so a panel
+    // the mouse and the cursor are both holding open survives either one ending.
+    private void RefreshPlayerStatusTooltip()
+    {
+        bool cursorOnPlayer = ReferenceEquals(_statusCursorTarget, _combat.Player);
+        // Cursor outranks hover, the same way it outranks an enemy's lock: while
+        // the cursor is reading one combatant, the mouse resting somewhere else
+        // does not get a second panel. See EnemyView.RefreshTooltip.
+        if (cursorOnPlayer || (_statusCursorTarget is null && _playerStatusHovered))
+        {
+            ShowPlayerStatusTooltip();
+        }
+        else
+        {
+            HidePlayerStatusTooltip();
+        }
+    }
+
+    private void ShowPlayerStatusTooltip()
+    {
+        if (_playerStatusTooltip is not null) return;
+        _playerStatusTooltip = HoverTooltip.Show(
+            _playerStatusRow, StatusRow.Boxes(_combat.Player), HoverTooltip.Placement.BelowAnchor);
+    }
+
+    private void HidePlayerStatusTooltip()
+    {
+        if (_playerStatusTooltip is null) return;
+        if (IsInstanceValid(_playerStatusTooltip)) _playerStatusTooltip.Dismiss();
+        _playerStatusTooltip = null;
+    }
+
+    private void RebuildPlayerStatusTooltip()
+    {
+        HidePlayerStatusTooltip();
+        RefreshPlayerStatusTooltip();
     }
 
     // Rebuilt fully each refresh, same as the (non-animated) relic/potion

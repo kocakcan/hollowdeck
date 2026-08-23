@@ -23,7 +23,7 @@ With no screen names it shoots all of them. Unknown names exit 1 and list the va
 
 ## Screens
 
-`combat` `combatfull` `combatintents` `combatsummon` `combattarget` `combatvocab` `combat2`
+`combat` `combatfull` `combatintents` `combatstatuses` `combatsummon` `combattarget` `combatvocab` `combat2`
 `combat3` `reward` `rewardactclear` `rewardpotion` `rewardpotionfull` `rewardcards`
 `rewardbossrelic` `rewardskip` `shop` `shopfull` `shopremove` `map` `map2` `map3` `mapfull` `rest`
 `restupgrade` `treasure` `event` `eventpicker` `unlocks` `library` `libraryrelics`
@@ -54,11 +54,18 @@ The hint used to sit inside the enemy row, writing its instructions across the n
 the enemy being aimed at; its band between the enemy row and the top of the fan is narrow enough
 that a second line does not fit, so shoot this after touching either boundary.
 
+`combatstatuses` is the status panel's worst case: the player holding nine statuses with the status
+cursor open on them, which is the only shot of `HoverTooltip.BelowAnchor` and the only one where the
+panel is tall enough to wrap into a second column. Reach for it after touching `StatusRow`,
+`HoverTooltip` or the cursor - the wrap is measured from real box heights after a layout pass, and a
+panel running off the bottom of the canvas is invisible to every assertion about its contents.
+
 `combatintents` is the only shot carrying an enemy's intent hover panel: it pins three telegraph
 shapes plain `combat` can't roll and target-locks the last enemy, which is how a keyboard player
 raises that panel. Reach for it after any `HoverTooltip` or `EnemyView` change — the panel used to
-place itself over the hand, which no assertion about its text could see. `rewardactclear` is the
-boss-reward variant of `reward`, carrying the longest line the title block ever holds.
+place itself over the hand, which no assertion about its text could see. Its locked enemy also carries a status, which is what makes it the shot of that panel's *combined*
+form - move, the keywords its sentence uses, then what the creature is holding. `rewardactclear` is
+the boss-reward variant of `reward`, carrying the longest line the title block ever holds.
 
 The reward screen is a list with a modal over it, so it takes four shots rather than one.
 `rewardpotion` is the list at its fullest (all four row kinds at once); `rewardpotionfull` is the
